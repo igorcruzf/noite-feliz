@@ -1,0 +1,261 @@
+// Regras do Noite Feliz aplicadas pelo log de eventos da biblioteca de salas (sem rede).
+const test = require('node:test');
+const assert = require('node:assert');
+const Salas = require('../vendor/salas.js');
+const { definition, viewFor, rolesFor, suggestSetup } = require('../game.js');
+
+const GAME = definition();
+const SYS = (type) => type.startsWith('$');
+
+/** Mesa de teste. `roles` fixa os papéis depois do sorteio (para testar regra, não sorte). */
+function table(names) {
+  const events = [];
+  let ts = 0;
+  let seq = 0;
+  const push = (type, by, data) => {
+    const ev = { id: `ev${String(++seq).padStart(4, '0')}`, ts: ++ts, by, type, data };
+    events.push(ev);
+    const d = Salas.derive(GAME, events);
+    if (d.rejected.has(ev.id)) {
+      events.pop();
+      throw new Error(d.rejected.get(ev.id));
+    }
+    return d;
+  };
+  const ids = names.map((n) => n.toLowerCase());
+  push('$create', ids[0], {});
+  ids.forEach((id, i) => push('$join', id, { name: names[i] }));
+  const t = {
+    ids,
+    act: (by, type, data = {}) => push(type, by, SYS(type) ? data : { step: t.st.step, ...data }),
+    get d() {
+      return Salas.derive(GAME, events);
+    },
+    get st() {
+      return t.d.state;
+    },
+    view: (pid) => viewFor(t.st, pid, t.d.roster, () => true),
+    who: (role) => Object.keys(t.st.roles).filter((id) => t.st.roles[id] === role && t.st.alive[id]),
+    /** Começa a partida e todos confirmam o papel. */
+    start(setup) {
+      if (setup) t.act(ids[0], 'setup', { setup });
+      t.act(ids[0], 'start');
+      for (const id of ids) if (t.st.roles[id] && t.st.phase === 'papeis') t.act(id, 'seen');
+    },
+    /** Noite em que só os papéis dados agem como pedido; o resto marca "ninguém". */
+    night(plan) {
+      assert.equal(t.st.phase, 'night');
+      for (const [id, [type, data]] of Object.entries(plan)) t.act(id, type, data);
+      for (const id of ids) {
+        if (t.st.phase !== 'night') break;
+        if (!t.st.alive[id] || t.st.night.done[id]) continue;
+        const role = t.st.roles[id];
+        if (role === 'mamae') t.act(id, 'mamae', {});
+        else if (role === 'noel') t.act(id, 'noel', { target: t.st.lastProtected === id ? ids.find((x) => x !== id && t.st.alive[x]) : id });
+        else if (role === 'duende') t.act(id, 'duende', { target: ids.find((x) => x !== id && t.st.alive[x]) });
+        else if (['crianca', 'rena', 'boneco'].includes(role)) t.act(id, 'suspect', { target: null });
+      }
+    },
+  };
+  return t;
+}
+
+test('papéis sugeridos fecham a conta e o Grinch nunca começa ganhando', () => {
+  for (let n = 4; n <= 24; n++) {
+    const list = rolesFor(n, suggestSetup(n));
+    assert.equal(list.length, n);
+    const g = list.filter((r) => r === 'grinch').length;
+    assert.ok(g >= 1 && g * 2 < n, `n=${n} grinch=${g}`);
+  }
+  assert.throws(() => rolesFor(3), /pelo menos 4/);
+  assert.throws(() => rolesFor(4, { grinch: 2 }), /Grinch demais/);
+});
+
+test('partida: papéis escondidos, Grinches se conhecem, noite, dia e vitória da vila', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui']);
+  assert.throws(() => t.act('bia', 'start'), /organiza/);
+  t.start();
+  assert.equal(t.st.phase, 'night');
+  const [g1, g2] = t.who('grinch');
+  assert.ok(g1 && g2, 'com 7 pessoas são 2 Grinches');
+  const kid = Object.keys(t.st.roles).find((id) => t.st.roles[id] !== 'grinch');
+  assert.equal(t.view(kid).players.find((p) => p.id === g1).role, null, 'vila não vê o papel do Grinch');
+  assert.equal(t.view(g1).players.find((p) => p.id === g2).role, 'grinch', 'Grinch vê o parceiro');
+
+  const noel = t.who('noel')[0];
+  const duende = t.who('duende')[0];
+  const victim = t.who('crianca')[0] || t.who('rena')[0];
+  // Grinches discordam: noite não acaba
+  t.act(g1, 'grinch', { target: victim });
+  t.act(g2, 'grinch', { target: duende });
+  t.night({ [noel]: ['noel', { target: noel }], [duende]: ['duende', { target: g1 }] });
+  assert.equal(t.st.phase, 'night', 'Grinches precisam combinar');
+  assert.equal(t.view(g1).mine.locked, null);
+  t.act(g2, 'grinch', { target: victim });
+  assert.equal(t.st.phase, 'day');
+  assert.equal(t.st.alive[victim], false);
+  assert.deepEqual(t.view(duende).peeks.map((p) => p.grinch), [true], 'Duende descobriu um Grinch');
+  assert.deepEqual(t.view(kid === duende ? noel : kid).peeks, [], 'só o Duende vê o que espiou');
+
+  // de dia a vila vota no g1
+  for (const id of t.ids) if (t.st.alive[id]) t.act(id, 'vote', { target: id === g1 ? duende : g1 });
+  assert.throws(() => t.act(victim, 'vote', { target: g2 }), /não vota/);
+  t.act('ana', 'closeVote');
+  assert.equal(t.st.alive[g1], false);
+  if (t.st.phase === 'rena') throw new Error('não deveria ter rena aqui');
+  assert.equal(t.st.phase, 'night');
+  // segunda noite: Noel não pode repetir
+  assert.throws(() => t.act(noel, 'noel', { target: noel }), /duas noites/);
+  const v2 = t.ids.find((id) => t.st.alive[id] && t.st.roles[id] !== 'grinch' && id !== noel);
+  t.night({ [g2]: ['grinch', { target: v2 }], [noel]: ['noel', { target: v2 }], [duende]: ['duende', { target: g2 }] });
+  assert.equal(t.st.phase, 'day');
+  assert.equal(t.st.alive[v2], true, 'Papai Noel salvou');
+  assert.deepEqual(t.st.lastNight, { attacked: true, saved: true });
+  for (const id of t.ids) if (t.st.alive[id]) t.act(id, 'vote', { target: id === g2 ? noel : g2 });
+  t.act('ana', 'closeVote');
+  assert.equal(t.st.phase, 'end');
+  assert.equal(t.st.winner, 'vila');
+  assert.equal(t.view(kid).players.find((p) => p.id === g2).role, 'grinch', 'no fim todo mundo vê tudo');
+});
+
+test('Grinch ganha quando empata com a vila; empate na votação não tira ninguém', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda']);
+  t.start();
+  const g = t.who('grinch')[0];
+  const others = t.ids.filter((id) => id !== g);
+  t.night({ [g]: ['grinch', { target: others[0] }], ...(t.who('noel')[0] ? { [t.who('noel')[0]]: ['noel', { target: t.who('noel')[0] === others[1] ? others[2] : others[1] }] } : {}) });
+  assert.equal(t.st.phase, 'day');
+  const alive = t.ids.filter((id) => t.st.alive[id]);
+  assert.equal(alive.length, 3);
+  // 3 vivos, votos espalhados: empate
+  t.act(alive[0], 'vote', { target: alive[1] });
+  t.act(alive[1], 'vote', { target: alive[2] });
+  t.act('ana', 'closeVote');
+  assert.equal(t.st.dayResult.tie, true);
+  assert.equal(t.st.phase, 'night');
+  const rest = t.ids.filter((id) => t.st.alive[id] && id !== g);
+  const noel = t.who('noel')[0];
+  t.night({ [g]: ['grinch', { target: rest.find((id) => id !== noel) || rest[0] }], ...(noel ? { [noel]: ['noel', { target: noel }] } : {}) });
+  if (t.st.phase === 'end') assert.equal(t.st.winner, 'grinch');
+  else assert.fail('com 1 Grinch e 1 da vila o Grinch ganha');
+});
+
+test('ação atrasada de outra fase é recusada', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+  t.start();
+  const step = t.st.step;
+  const g = t.who('grinch')[0];
+  const target = t.ids.find((id) => id !== g);
+  t.night({ [g]: ['grinch', { target }] });
+  assert.equal(t.st.phase, 'day');
+  assert.throws(() => t.act(g, 'grinch', { target, step }), /já passou/);
+  assert.throws(() => t.act(g, 'vote', { target, step }), /já passou/);
+});
+
+test('Mamãe Noel: chocolate quente salva uma vez, carvão tira alguém, troca do Grinch refaz a escolha', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui', 'Hugo']);
+  t.start();
+  const mamae = t.who('mamae')[0];
+  assert.ok(mamae);
+  const [g1, g2] = t.who('grinch');
+  const kids = t.who('crianca');
+  const v = kids[0] || t.who('rena')[0];
+  assert.throws(() => t.act(mamae, 'mamae', { save: true }), /Espere os Grinches/);
+  t.act(g1, 'grinch', { target: v });
+  t.act(g2, 'grinch', { target: v });
+  assert.equal(t.view(mamae).mine.victim, v, 'Mamãe Noel vê quem foi atacado');
+  t.act(mamae, 'mamae', { save: true });
+  // Grinch muda de ideia: escolha da Mamãe volta a ficar pendente
+  const v2 = t.ids.find((id) => t.st.roles[id] !== 'grinch' && id !== v && id !== mamae);
+  t.act(g1, 'grinch', { target: v2 });
+  t.act(g2, 'grinch', { target: v2 });
+  assert.equal(t.st.night.done[mamae], undefined);
+  assert.equal(t.st.mamaeUsed.cocoa, false, 'chocolate só é gasto quando a noite acaba');
+  t.act(mamae, 'mamae', { save: true, coal: g1 });
+  t.night({ [t.who('noel')[0]]: ['noel', { target: mamae }], [t.who('duende')[0]]: ['duende', { target: mamae }] });
+  assert.equal(t.st.alive[v2], true);
+  assert.equal(t.st.alive[g1], false, 'carvão tirou o Grinch');
+  assert.deepEqual(t.st.mamaeUsed, { cocoa: true, coal: true });
+  for (const id of t.ids) if (t.st.alive[id]) t.act(id, 'vote', { target: 'ninguem' });
+  t.act('ana', 'closeVote');
+  assert.throws(() => t.act(mamae, 'mamae', { save: true }), /Espere|chocolate/);
+});
+
+test('Rena dá coice quando sai, de noite ou de dia', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui']);
+  t.start();
+  const rena = t.who('rena')[0];
+  const [g1, g2] = t.who('grinch');
+  t.night({ [g1]: ['grinch', { target: rena }], [g2]: ['grinch', { target: rena }] });
+  assert.equal(t.st.phase, 'rena');
+  assert.throws(() => t.act(g1, 'coice', { target: g2 }), /Rena/);
+  t.act(rena, 'coice', { target: g1 });
+  assert.equal(t.st.alive[g1], false);
+  assert.equal(t.st.phase, 'day');
+  assert.deepEqual(t.st.news.map((n) => n.cause), ['grinch', 'rena']);
+});
+
+test('Boneco de neve ganha sozinho se a vila votar nele', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui', 'Hugo', 'Iris']);
+  t.start();
+  const boneco = t.who('boneco')[0];
+  const [g1, g2] = t.who('grinch');
+  const kid = t.who('crianca')[0];
+  t.night({ [g1]: ['grinch', { target: kid }], [g2]: ['grinch', { target: kid }] });
+  for (const id of t.ids) if (t.st.alive[id]) t.act(id, 'vote', { target: id === boneco ? g1 : boneco });
+  t.act('ana', 'closeVote');
+  assert.equal(t.st.phase, 'end');
+  assert.equal(t.st.winner, 'boneco');
+});
+
+test('quem fecha o app não trava a noite; quem sai da sala sai do jogo', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+  t.start();
+  const g = t.who('grinch')[0];
+  const sleepy = t.ids.find((id) => id !== g && id !== 'ana');
+  const target = t.ids.find((id) => id !== g && id !== sleepy);
+  t.act(g, 'grinch', { target });
+  for (const id of t.ids) {
+    if (id === sleepy || t.st.night.done[id] || id === g) continue;
+    const role = t.st.roles[id];
+    if (role === 'noel') t.act(id, 'noel', { target: id });
+    else if (role === 'duende') t.act(id, 'duende', { target: g });
+    else t.act(id, 'suspect', { target: null });
+  }
+  assert.equal(t.st.phase, 'night', 'falta uma pessoa');
+  t.act(t.ids[0], '$away', { player: sleepy });
+  assert.equal(t.st.phase, 'day', 'não espera quem fechou o app');
+  t.act(g, '$leave', { player: g });
+  assert.equal(t.st.phase, 'end');
+  assert.equal(t.st.winner, 'vila');
+});
+
+test('quem organiza pode amanhecer uma noite travada e trocar os papéis', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda']);
+  t.act('ana', 'setup', { setup: { grinch: 1, noel: false, duende: false } });
+  t.start();
+  assert.deepEqual(Object.values(t.st.roles).sort(), ['crianca', 'crianca', 'crianca', 'grinch']);
+  assert.throws(() => t.act('bia', 'dawn'), /organiza/);
+  t.act('ana', 'dawn');
+  assert.equal(t.st.phase, 'day');
+  assert.equal(t.st.lastNight.attacked, false);
+  t.act('ana', 'lobby');
+  assert.equal(t.st.phase, 'lobby');
+  t.act('ana', 'start');
+  assert.equal(t.st.games, 2);
+});
+
+test('papel de quem sai só aparece se a opção estiver ligada; quem sai vira fantasma e vê tudo', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+  t.act('ana', 'setup', { setup: { grinch: 1 }, revealRoles: false });
+  t.start();
+  const g = t.who('grinch')[0];
+  const v = t.ids.find((id) => id !== g);
+  t.night({ [g]: ['grinch', { target: v }] });
+  assert.equal(t.st.alive[v], false);
+  const other = t.ids.find((id) => id !== g && id !== v);
+  assert.equal(t.view(other).news[0].role, null);
+  assert.ok(t.view(v).ghost);
+  assert.equal(t.view(v).players.find((p) => p.id === g).role, 'grinch');
+  assert.throws(() => t.act(v, 'vote', { target: g }), /não vota/);
+});
