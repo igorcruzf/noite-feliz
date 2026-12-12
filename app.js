@@ -153,7 +153,7 @@
   // ---------- helpers ----------
 
   const byId = (st, id) => st.players.find((p) => p.id === id);
-  const nameOf = (st, id) => h(byId(st, id) ? byId(st, id).name : 'Alguém');
+  const nameOf = (st, id) => { const p = byId(st, id) || (st.cast || []).find((x) => x.id === id); return h(p ? p.name : 'Alguém'); };
   const roleName = (r) => (r && ROLES[r] ? ROLES[r].nome : '');
   const alivePlayers = (st) => st.players.filter((p) => p.playing && p.alive);
   const isHost = (st) => st.me === st.hostId;
@@ -174,6 +174,7 @@
 
   /** Este celular precisa agir agora? (vibra e marca o título) */
   function needsMe(st) {
+    if (st.phase === 'rena') return !!st.rena && st.rena.id === st.me;
     if (!st.myRole || !st.amAlive) return false;
     if (st.phase === 'papeis') return !byId(st, st.me).seen;
     if (st.phase === 'night') return !st.mine.done && !(st.mine.waiting);
@@ -469,7 +470,8 @@
     const r = st.rena;
     const mine = r.id === st.me;
     const host = isHost(st);
-    const away = byId(st, r.id) && (byId(st, r.id).away || !byId(st, r.id).online);
+    const rp = byId(st, r.id);
+    const away = !rp || rp.away || !rp.online;
     return `
       <section class="stage">
         <p class="kicker">🦌 Coice da Rena</p>
@@ -530,7 +532,7 @@
 
   function endView(st) {
     const w = WIN[st.winner] || WIN.vila;
-    const players = st.players.filter((p) => p.playing);
+    const players = st.cast || st.players.filter((p) => p.playing);
     const mine = st.myRole && (ROLES[st.myRole].time === st.winner);
     return `
       <section class="stage end">
@@ -891,7 +893,7 @@
         const leader = el.dataset.leader;
         const msg = el.dataset.tie === 'true' || !leader
           ? 'Encerrar a votação? Está empatado (ou sem votos): ninguém sai hoje.'
-          : leader === 'ninguem' ? 'Encerrar a votação? A vila decidiu não mandar ninguém embora.' : `Encerrar a votação? ${byId(st, leader).name} sai do jogo.`;
+          : leader === 'ninguem' ? 'Encerrar a votação? A vila decidiu não mandar ninguém embora.' : `Encerrar a votação? ${byId(st, leader) ? byId(st, leader).name : 'A pessoa mais votada'} sai do jogo.`;
         if (confirm(msg)) act('closeVote');
         break;
       }

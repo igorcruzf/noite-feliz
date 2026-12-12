@@ -208,26 +208,76 @@ test('Boneco de neve ganha sozinho se a vila votar nele', () => {
   assert.equal(t.st.winner, 'boneco');
 });
 
-test('quem fecha o app não trava a noite; quem sai da sala sai do jogo', () => {
-  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+test('celular bloqueado não pula ninguém; quem organiza amanhece e vale a escolha do Grinch', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui']);
   t.start();
-  const g = t.who('grinch')[0];
-  const sleepy = t.ids.find((id) => id !== g && id !== 'ana');
-  const target = t.ids.find((id) => id !== g && id !== sleepy);
-  t.act(g, 'grinch', { target });
-  for (const id of t.ids) {
-    if (id === sleepy || t.st.night.done[id] || id === g) continue;
-    const role = t.st.roles[id];
-    if (role === 'noel') t.act(id, 'noel', { target: id });
-    else if (role === 'duende') t.act(id, 'duende', { target: g });
-    else t.act(id, 'suspect', { target: null });
+  const [g1, g2] = t.who('grinch');
+  const victim = t.who('crianca')[0] || t.who('rena')[0];
+  t.act(g1, 'grinch', { target: victim });
+  t.act(t.ids[0], '$away', { player: g2 });
+  assert.equal(t.st.phase, 'night', 'ausente não encerra a noite');
+  t.act('ana', 'dawn');
+  assert.equal(t.st.alive[victim], false, 'vale a escolha de quem marcou');
+});
+
+test('quem sai da sala sai do jogo; escolhas e votos nela deixam de valer', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui']);
+  t.start({ grinch: 2 });
+  const [g1, g2] = t.who('grinch');
+  const kids = t.ids.filter((id) => t.st.roles[id] !== 'grinch' && id !== 'ana');
+  const [a, b] = kids;
+  t.act(g1, 'grinch', { target: a });
+  t.act(g2, 'grinch', { target: a });
+  t.act(a, '$leave', { player: a, kicked: true });
+  assert.equal(t.st.night.grinch[g1], undefined, 'Grinch escolhe de novo');
+  t.night({ [g1]: ['grinch', { target: b }], [g2]: ['grinch', { target: b }] });
+  assert.equal(t.st.phase, 'day');
+  assert.equal(t.st.alive[b], false);
+  // votos em quem sai não contam
+  const alive = t.ids.filter((id) => t.st.alive[id]);
+  const c = alive.find((id) => t.st.roles[id] !== 'grinch');
+  for (const id of alive) t.act(id, 'vote', { target: id === c ? g1 : c });
+  t.act(c, '$leave', { player: c });
+  assert.ok(!Object.values(t.st.votes).includes(c));
+  if (t.st.phase === 'day') t.act(t.d.roster.host().id, 'closeVote');
+  else assert.equal(t.st.winner, 'grinch', 'com 2 Grinches e 2 da vila, Grinch ganha');
+  if (t.st.phase !== 'end') assert.equal(t.st.alive[g1], false, 'sobrou o voto no Grinch');
+});
+
+test('Rena que sai da sala antes do coice não trava o jogo; quem organiza pode escolher por ela', () => {
+  for (const leave of [true, false]) {
+    const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui']);
+    t.start();
+    const rena = t.who('rena')[0];
+    const [g1, g2] = t.who('grinch');
+    t.night({ [g1]: ['grinch', { target: rena }], [g2]: ['grinch', { target: rena }] });
+    assert.equal(t.st.phase, 'rena');
+    const host = t.d.roster.host().id;
+    if (leave) {
+      t.act(rena, '$leave', { player: rena });
+      assert.equal(t.st.phase, 'day');
+    } else {
+      t.act(host, 'coice', { target: g1 });
+      assert.equal(t.st.alive[g1], false);
+    }
   }
-  assert.equal(t.st.phase, 'night', 'falta uma pessoa');
-  t.act(t.ids[0], '$away', { player: sleepy });
-  assert.equal(t.st.phase, 'day', 'não espera quem fechou o app');
-  t.act(g, '$leave', { player: g });
-  assert.equal(t.st.phase, 'end');
-  assert.equal(t.st.winner, 'vila');
+});
+
+test('todo mundo na sala recebe papel, mesmo com o celular bloqueado; chocolate não é gasto à toa', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui', 'Hugo']);
+  t.act('ana', '$away', { player: 'hugo' });
+  t.start();
+  assert.ok(t.st.roles.hugo, 'ausente também joga');
+  const mamae = t.who('mamae')[0];
+  const noel = t.who('noel')[0];
+  const [g1, g2] = t.who('grinch');
+  const v = t.ids.find((id) => !['grinch', 'mamae', 'noel'].includes(t.st.roles[id]));
+  t.act(g1, 'grinch', { target: v });
+  t.act(g2, 'grinch', { target: v });
+  t.act(mamae, 'mamae', { save: true });
+  t.night({ [noel]: ['noel', { target: v }] });
+  assert.equal(t.st.alive[v], true);
+  assert.equal(t.st.mamaeUsed.cocoa, false, 'Papai Noel já salvou');
 });
 
 test('quem organiza pode amanhecer uma noite travada e trocar os papéis', () => {

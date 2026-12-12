@@ -108,11 +108,6 @@
     const h = ctx.roster.host();
     return h ? h.id : null;
   }
-  const isAway = (ctx, id) => {
-    const p = ctx.roster.get(id);
-    return !p || p.left || p.away;
-  };
-
   function nameOf(ctx, id) {
     const p = ctx.roster.get(id);
     return p ? p.name : 'Alguém';
@@ -127,19 +122,26 @@
     return { grinch: {}, noel: null, duende: null, mamae: null, suspect: {}, done: {} };
   }
 
-  /** Alvo combinado pelos Grinches: todos os Grinches acordados marcaram a mesma pessoa. */
-  function grinchLock(st, ctx) {
-    const awake = aliveWith(st, 'grinch').filter((id) => !isAway(ctx, id));
+  /**
+   * Alvo combinado pelos Grinches: todos os Grinches no jogo marcaram a mesma pessoa. Não pulamos
+   * Grinch com o celular bloqueado (a biblioteca marca "ausente" depois de ~1 min parado): se um
+   * travar de verdade, quem organiza amanhece a noite e vale a escolha mais votada.
+   */
+  function grinchLock(st) {
+    const awake = aliveWith(st, 'grinch');
     if (!awake.length) return { needed: false, target: null };
     const picks = awake.map((id) => st.night.grinch[id]);
     if (picks.some((p) => !p)) return { needed: true, target: null };
     return picks.every((p) => p === picks[0]) ? { needed: true, target: picks[0] } : { needed: true, target: null, split: true };
   }
 
-  /** Quem pega um papel de noite e precisa agir (ou marcar desconfiança). */
+  /**
+   * Todo mundo no jogo agiu (ou marcou desconfiança). Também não pula quem está "ausente": depois
+   * de um dia de conversa com o celular bloqueado, todo mundo aparece ausente até desbloquear. Para
+   * quem sumiu de verdade, quem organiza tem "Amanhecer agora" (e a mesa pode tirar a pessoa).
+   */
   function nightDone(st, ctx) {
     for (const id of alive(st)) {
-      if (isAway(ctx, id)) continue;
       if (!st.night.done[id]) return false;
     }
     const lock = grinchLock(st, ctx);
@@ -201,8 +203,8 @@
     st.news = [];
     const lock = grinchLock(st, ctx);
     let target = lock.target;
-    if (!target && lock.split) {
-      // Grinches não combinaram e a noite foi encerrada: vale a mais votada (empate = ninguém).
+    if (!target) {
+      // Noite encerrada sem os Grinches combinarem: vale a mais votada (empate = ninguém).
       const count = {};
       for (const id of aliveWith(st, 'grinch')) {
         const t = n.grinch[id];
@@ -212,7 +214,7 @@
       target = top.length && (top.length === 1 || top[0][1] > top[1][1]) ? top[0][0] : null;
     }
     const savedByNoel = !!target && n.noel === target;
-    const savedByMamae = !!target && !!n.mamae && n.mamae.save && n.mamae.victim === target && !st.mamaeUsed.cocoa;
+    const savedByMamae = !!target && !savedByNoel && !!n.mamae && n.mamae.save && n.mamae.victim === target && !st.mamaeUsed.cocoa;
     if (savedByMamae) st.mamaeUsed.cocoa = true;
     if (target && !savedByNoel && !savedByMamae) kill(st, ctx, target, 'grinch');
     st.lastNight = {
@@ -237,6 +239,7 @@
     const count = {};
     for (const [voter, t] of Object.entries(st.votes)) {
       if (!isAlive(st, voter)) continue;
+      if (t !== 'ninguem' && !isAlive(st, t)) continue;
       count[t] = (count[t] || 0) + 1;
     }
     const top = Object.entries(count).sort((a, b) => b[1] - a[1]);
@@ -309,26 +312,40 @@
           case '$back':
             return;
           case '$away':
-            // Não esperamos por quem fechou o app.
-            if (st.phase === 'night') maybeResolveNight(st, ctx);
-            if (st.phase === 'papeis') maybeStartFirstNight(st, ctx);
             return;
           case '$leave': {
             const id = d.player;
+            if (st.phase === 'rena' && st.rena && st.rena.id === id) {
+              // a Rena saiu da sala antes de dar o coice: segue sem coice
+              const then = st.rena.then;
+              st.rena = null;
+              return afterDeaths(st, ctx, then);
+            }
             if (st.phase === 'lobby' || st.phase === 'end' || !isAlive(st, id)) return;
             // Saiu no meio da partida: sai do jogo também (e o papel aparece).
-            st.news = [];
             kill(st, ctx, id, d.kicked ? 'mesa' : 'saiu');
+            // escolhas que apontavam para quem saiu deixam de valer
+            for (const [v, t] of Object.entries(st.votes)) if (t === id) delete st.votes[v];
+            const n = st.night;
+            for (const [g, t] of Object.entries(n.grinch)) {
+              if (t === id) {
+                delete n.grinch[g];
+                delete n.done[g];
+              }
+            }
+            if (n.noel === id) {
+              n.noel = null;
+              for (const x of aliveWith(st, 'noel')) delete n.done[x];
+            }
+            if (n.mamae && (n.mamae.victim === id || n.mamae.coal === id)) {
+              n.mamae = null;
+              for (const x of aliveWith(st, 'mamae')) delete n.done[x];
+            }
             st.renaPending = st.renaPending.filter((x) => x !== id); // quem saiu da sala não dá coice
             const w = winner(st);
             if (w) return finish(st, w);
             if (st.phase === 'night') maybeResolveNight(st, ctx);
             if (st.phase === 'papeis') maybeStartFirstNight(st, ctx);
-            if (st.phase === 'rena' && st.rena && st.rena.id === id) {
-              const then = st.rena.then;
-              st.rena = null;
-              afterDeaths(st, ctx, then);
-            }
             return;
           }
         }
@@ -352,7 +369,8 @@
           case 'start': {
             host();
             if (st.phase !== 'lobby' && st.phase !== 'end') fail('A partida já começou.');
-            const people = ctx.roster.present().map((p) => p.id);
+            // todo mundo na sala joga, inclusive quem está com o celular bloqueado
+            const people = ctx.roster.active().map((p) => p.id);
             const list = ctx.shuffle(rolesFor(people.length, st.setup));
             st.roles = {};
             st.alive = {};
@@ -459,7 +477,8 @@
           // ---- rena ----
           case 'coice': {
             if (st.phase !== 'rena' || !st.rena) fail('Agora não.');
-            if (pid !== st.rena.id && !(isAway(ctx, st.rena.id) && hostId(ctx) === pid)) fail('Quem dá o coice é a Rena.');
+            // quem organiza pode escolher pela Rena (celular sem bateria, pessoa foi ao banheiro…)
+            if (pid !== st.rena.id && hostId(ctx) !== pid) fail('Quem dá o coice é a Rena.');
             const t = d.target;
             if (!t || !isAlive(st, t)) fail('Escolha alguém que ainda está no jogo.');
             if (t === st.rena.id) fail('A Rena não pode dar coice em si mesma.');
@@ -504,7 +523,7 @@
 
   function maybeStartFirstNight(st, ctx) {
     if (st.phase !== 'papeis') return;
-    const waiting = alive(st).filter((id) => !st.seen[id] && !isAway(ctx, id));
+    const waiting = alive(st).filter((id) => !st.seen[id]); // quem organiza pode começar sem esperar
     if (!waiting.length) startNight(st);
   }
 
@@ -536,16 +555,7 @@
       vote: st.phase === 'day' ? st.votes[p.id] || null : null,
     }));
     const n = st.night;
-    const lock = (() => {
-      const awake = aliveWith(st, 'grinch').filter((id) => {
-        const p = roster.get(id);
-        return p && !p.left && !p.away;
-      });
-      if (!awake.length) return { needed: false, target: null };
-      const picks = awake.map((id) => n.grinch[id]);
-      if (picks.some((x) => !x)) return { needed: true, target: null };
-      return picks.every((x) => x === picks[0]) ? { needed: true, target: picks[0] } : { needed: true, target: null, split: true };
-    })();
+    const lock = grinchLock(st);
     const mine = {};
     if (st.phase === 'night' && amAlive) {
       mine.done = !!n.done[pid];
@@ -580,6 +590,11 @@
       amAlive,
       ghost,
       players,
+      // todo mundo que recebeu papel, inclusive quem já saiu da sala (para nomes e o fim)
+      cast: Object.keys(st.roles).map((id) => {
+        const p = roster.get(id);
+        return { id, name: p ? p.name : 'Alguém', left: !p || p.left, alive: isAlive(st, id), role: roleOf(id) };
+      }),
       nightNo: st.nightNo,
       dayNo: st.dayNo,
       mine,
