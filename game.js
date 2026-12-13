@@ -369,6 +369,9 @@
           case 'start': {
             host();
             if (st.phase !== 'lobby' && st.phase !== 'end') fail('A partida já começou.');
+            // Partidas começadas antes desta regra aceitavam voto em si mesmo: o histórico delas
+            // continua valendo do mesmo jeito.
+            st.noSelfVote = d.noSelfVote === true;
             // todo mundo na sala joga, inclusive quem está com o celular bloqueado
             const people = ctx.roster.active().map((p) => p.id);
             const list = ctx.shuffle(rolesFor(people.length, st.setup));
@@ -494,6 +497,7 @@
             if (!isAlive(st, pid)) fail('Quem saiu do jogo não vota.');
             const t = d.target;
             if (t !== 'ninguem' && !(t && isAlive(st, t))) fail('Vote em alguém que ainda está no jogo.');
+            if (t === pid && st.noSelfVote) fail('Não dá para votar em si mesmo.');
             if (t === null || t === undefined) delete st.votes[pid];
             else st.votes[pid] = t;
             return;

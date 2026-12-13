@@ -37,9 +37,9 @@ function table(names) {
     view: (pid) => viewFor(t.st, pid, t.d.roster, () => true),
     who: (role) => Object.keys(t.st.roles).filter((id) => t.st.roles[id] === role && t.st.alive[id]),
     /** Começa a partida e todos confirmam o papel. */
-    start(setup) {
+    start(setup, startData = { noSelfVote: true }) {
       if (setup) t.act(ids[0], 'setup', { setup });
-      t.act(ids[0], 'start');
+      t.act(ids[0], 'start', startData);
       for (const id of ids) if (t.st.roles[id] && t.st.phase === 'papeis') t.act(id, 'seen');
     },
     /** Noite em que só os papéis dados agem como pedido; o resto marca "ninguém". */
@@ -138,6 +138,32 @@ test('Grinch ganha quando empata com a vila; empate na votação não tira ningu
   t.night({ [g]: ['grinch', { target: rest.find((id) => id !== noel) || rest[0] }], ...(noel ? { [noel]: ['noel', { target: noel }] } : {}) });
   if (t.st.phase === 'end') assert.equal(t.st.winner, 'grinch');
   else assert.fail('com 1 Grinch e 1 da vila o Grinch ganha');
+});
+
+test('de dia ninguém vota em si mesmo', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+  t.start();
+  const g = t.who('grinch')[0];
+  const victim = t.ids.find((id) => id !== g && t.st.roles[id] !== 'noel');
+  const noel = t.who('noel')[0];
+  t.night({ [g]: ['grinch', { target: victim }], ...(noel ? { [noel]: ['noel', { target: noel }] } : {}), ...Object.fromEntries(t.who('duende').map((d) => [d, ['duende', { target: g === d ? victim : g }]])) });
+  assert.equal(t.st.phase, 'day');
+  const me = t.ids.find((id) => t.st.alive[id]);
+  assert.throws(() => t.act(me, 'vote', { target: me }), /si mesmo/);
+  const other = t.ids.find((id) => t.st.alive[id] && id !== me);
+  t.act(me, 'vote', { target: other });
+  assert.equal(t.st.votes[me], other);
+
+  // partida começada antes da regra (start sem a marca): o histórico dela continua aceitando
+  const old = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu']);
+  old.start(null, {});
+  const og = old.who('grinch')[0];
+  const ov = old.ids.find((id) => id !== og && old.st.roles[id] !== 'noel');
+  const onoel = old.who('noel')[0];
+  old.night({ [og]: ['grinch', { target: ov }], ...(onoel ? { [onoel]: ['noel', { target: onoel }] } : {}), ...Object.fromEntries(old.who('duende').map((d) => [d, ['duende', { target: og === d ? ov : og }]])) });
+  const oldMe = old.ids.find((id) => old.st.alive[id]);
+  old.act(oldMe, 'vote', { target: oldMe });
+  assert.equal(old.st.votes[oldMe], oldMe);
 });
 
 test('ação atrasada de outra fase é recusada', () => {
