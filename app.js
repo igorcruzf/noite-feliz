@@ -20,7 +20,6 @@
     showRole: false, // carta do papel virada para cima
     sel: null, // alvo escolhido na tela (antes de confirmar)
     coal: false, // Mamãe Noel escolhendo para quem vai o carvão
-    peopleOpen: false,
     lastNeed: false,
   };
 
@@ -48,7 +47,7 @@
   // (link aberto dentro de outro app) e a pergunta some sem a pessoa conseguir responder.
   // A resposta só vale para o momento da pergunta: se a partida andou enquanto a caixa estava
   // aberta, o "Sim" não faz nada (a ação sairia carimbada com a fase nova).
-  // anyPhase: perguntas que não dependem da fase (sair, tirar alguém, coisas só deste celular).
+  // anyPhase: perguntas que não dependem da fase (sair, coisas só deste celular).
   function ask(message, okLabel = 'Sim', { anyPhase = false } = {}) {
     const at = phaseKey();
     return new Promise((resolve) => {
@@ -79,7 +78,6 @@
   }
 
   const basePath = location.pathname.replace(/index\.html$/, '');
-  const passaBtn = (id) => (window.Mesa ? Mesa.botaoPassa(id, 'kick-btn') : ''); // "Passar a organização", só para quem organiza
   const trocaBtn = (cls) => (window.Mesa ? Mesa.botao(cls) : ''); // "Trocar de jogo"
   const inviteUrl = (code) => `${location.origin}${basePath}?sala=${code}`;
 
@@ -132,7 +130,6 @@
     S.state = null;
     S.joining = null;
     S.claim = null;
-    S.peopleOpen = false;
   }
 
   function goHome(code, error) {
@@ -608,51 +605,11 @@
         <button class="roomchip" data-action="share" aria-label="Sala ${h(st.code)}. Tocar para enviar convite">Sala <b>${h(st.code)}</b></button>
         ${offline ? '<span class="conn">Reconectando…</span>' : ''}
         <span class="top-actions">
-          <button class="leave" data-action="people" aria-expanded="${S.peopleOpen}">Pessoas</button>
           <button class="leave" data-action="leave">Sair</button>
         </span>
       </header>
       ${S.room && S.room.current.outdated ? '<div class="banner"><span>Este celular está com outra versão do jogo.</span> <button class="link" data-action="reload">Recarregar</button></div>' : ''}
-      ${kickBanners(st)}
-      ${body}
-      ${S.peopleOpen ? peopleSheet(st) : ''}`;
-  }
-
-  // ---------- tirar alguém da mesa (votação da biblioteca) ----------
-
-  function kickBanners(st) {
-    if (!S.room) return '';
-    return st.players
-      .filter((p) => p.id !== st.me)
-      .map((p) => ({ p, k: S.room.kickStatus(p.id) }))
-      .filter(({ k }) => k.votes > 0 && !k.mine)
-      .map(({ p, k }) => `<div class="banner"><span>Votação para tirar <b>${h(p.name)}</b> da sala: ${k.votes} de ${k.needed}.</span> <button class="link" data-action="kick" data-id="${h(p.id)}" data-vote="true">Votar também</button></div>`)
-      .join('');
-  }
-
-  function peopleSheet(st) {
-    const others = st.players.filter((p) => p.id !== st.me);
-    const fresh = S.peopleFresh;
-    S.peopleFresh = false;
-    return `
-      <div class="sheet-bg" data-action="peopleClose"></div>
-      <section class="sheet${fresh ? ' fresh' : ''}" role="dialog" aria-label="Pessoas na sala">
-        <h3>Pessoas na sala</h3>
-        <p class="sheet-lead">Alguém foi embora de verdade ou o celular sumiu? A mesa vota: a pessoa sai da sala (e do jogo) com os votos de metade da mesa (pelo menos 2). Isso não é a votação do dia.</p>
-        <ul class="kick-list">
-          ${others.length ? others.map((p) => {
-            const k = S.room.kickStatus(p.id);
-            const status = [p.id === st.hostId ? 'organiza' : '', p.away ? 'ausente' : p.online ? '' : 'sem conexão'].filter(Boolean).join(', ');
-            return `
-              <li>
-                ${dot(p)}
-                <span class="kick-name">${h(p.name)}${status ? `<small>${status}</small>` : ''}${k.votes ? `<small>${k.votes} de ${k.needed} votos para sair</small>` : ''}</span>
-                <button class="kick-btn${k.mine ? ' on' : ''}" data-action="kick" data-id="${h(p.id)}" data-vote="${!k.mine}">${k.mine ? 'Desfazer voto' : 'Votar para tirar'}</button>${passaBtn(p.id)}
-              </li>`;
-          }).join('') : '<li class="kick-empty">Só você por aqui.</li>'}
-        </ul>
-        <button class="btn btn-line" data-action="peopleClose">Fechar</button>
-      </section>`;
+      ${body}`;
   }
 
   // ---------- render ----------
@@ -803,27 +760,6 @@
         try { room.leave(); } catch { /* já tinha saído */ }
         room.close();
         goHome();
-        break;
-      }
-      case 'people':
-        S.peopleOpen = !S.peopleOpen;
-        S.peopleFresh = S.peopleOpen;
-        render();
-        break;
-      case 'peopleClose':
-        S.peopleOpen = false;
-        render();
-        break;
-      case 'kick': {
-        const p = byId(st, el.dataset.id);
-        if (!p) return;
-        const yes = el.dataset.vote === 'true';
-        if (yes && !(await ask(`Votar para tirar ${p.name} da sala?`, 'Sim', { anyPhase: true }))) return;
-        try {
-          if (S.room.voteKick(p.id, yes)) toast(`${p.name} saiu da sala.`);
-        } catch (err) {
-          toast(err.message);
-        }
         break;
       }
       case 'cancelSearch':
