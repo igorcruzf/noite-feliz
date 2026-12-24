@@ -1,32 +1,37 @@
 // Noite Feliz — interface. Cada celular mostra a visão do seu jogador a partir da sala compartilhada.
+// A sala, os toques, o redesenho e as telas iguais em todos os jogos vêm da Igoteca (/base.js).
 (() => {
   'use strict';
 
-  const $app = document.getElementById('app');
-  const $toast = document.getElementById('toast');
-  const params = new URLSearchParams(location.search);
   const G = NoiteFelizGame;
-  const ROLES = G.ROLES;
+  const { ROLES } = G;
 
-  const S = {
-    room: null,
-    state: null,
-    joining: null,
-    claim: null,
-    drafts: { name: localStorage.getItem('noitefeliz:name') || '', code: (params.get('sala') || '').toUpperCase().slice(0, 4) },
-    homeMode: params.get('sala') ? 'join' : 'create',
-    homeError: '',
-    screenKey: '',
+  /** O que só vale para o momento da partida que está na tela. */
+  const fresh = () => ({
     showRole: false, // carta do papel virada para cima
-    sel: null, // alvo escolhido na tela (antes de confirmar)
-    coal: false, // Mamãe Noel escolhendo para quem vai o carvão
-    lastNeed: false,
-  };
+    sel: null, // quem está marcado, antes de confirmar
+    redo: false, // trocando uma escolha já confirmada
+    victim: null, // quem a Mamãe Noel viu ser atacado
+  });
+
+  const { S, h, plural, list, initial, ask, toast, act, rest, resting, render, isHost, trocaBtn, resumeBox, homeForm, start } = Base.game({
+    game: G.definition(),
+    title: 'Noite Feliz',
+    live: G.LIVE,
+    view: (cur, online) => G.viewFor(cur.state, cur.me, cur.roster, online),
+    own: fresh,
+    end: { ask: 'Encerrar a partida agora? Ninguém ganha, e todo mundo vê os papéis.' },
+    leave: (st) => (st.amAlive && G.LIVE.includes(st.phase) ? `Você sai do jogo${st.revealRoles ? ', e seu papel aparece para todo mundo' : ''}. Se voltar, só assiste.` : ''),
+    home: homeView,
+    screen: gameView,
+    before: forget,
+    needsMe,
+    anytime: ['flip'],
+    action: (a, el, st) => (actions[a] ? actions[a](el, st) : act(a)),
+  });
 
   // ---------- util ----------
 
-  const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const initial = (name) => h((name || '?').trim().charAt(0).toUpperCase());
   const COLORS = ['#E5484D', '#30A46C', '#F5B93D', '#3E9BF5', '#E879C6', '#8E6CEF', '#F2894B', '#2CB8B0', '#C9A227', '#7FBF3F', '#D65DB1', '#5B8DEF'];
   function colorOf(id) {
     let x = 0;
@@ -34,165 +39,40 @@
     return COLORS[Math.abs(x) % COLORS.length];
   }
 
-  let toastTimer;
-  function toast(msg) {
-    $toast.textContent = msg;
-    $toast.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => $toast.classList.remove('show'), 2800);
-  }
-
-  const phaseKey = () => (S.state ? S.state.step : null);
-  // Confirmação dentro da página: o confirm() nativo é bloqueado em alguns navegadores embutidos
-  // (link aberto dentro de outro app) e a pergunta some sem a pessoa conseguir responder.
-  // A resposta só vale para o momento da pergunta: se a partida andou enquanto a caixa estava
-  // aberta, o "Sim" não faz nada (a ação sairia carimbada com a fase nova).
-  // anyPhase: perguntas que não dependem da fase (sair, coisas só deste celular).
-  function ask(message, okLabel = 'Sim', { anyPhase = false } = {}) {
-    const at = phaseKey();
-    return new Promise((resolve) => {
-      const d = document.createElement('dialog');
-      if (typeof d.showModal !== 'function') return resolve(confirm(message)); // navegador sem <dialog>
-      d.className = 'ask-dialog';
-      d.innerHTML = '<p class="ask-msg"></p><div class="ask-actions"><button class="btn btn-ghost" type="button" value="no">Cancelar</button><button class="btn btn-go" type="button" value="yes"></button></div>';
-      d.querySelector('.ask-msg').textContent = message;
-      d.querySelector('[value=yes]').textContent = okLabel;
-      d.addEventListener('click', (e) => {
-        const b = e.target.closest('button');
-        if (b) return d.close(b.value);
-        const r = d.getBoundingClientRect();
-        const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-        if (!inside) d.close('no'); // tocou fora da caixa
-      });
-      d.addEventListener('close', () => {
-        d.remove();
-        const yes = d.returnValue === 'yes';
-        const moved = !anyPhase && phaseKey() !== at;
-        if (yes && moved) toast('A partida andou enquanto você decidia. Confira e tente de novo.');
-        resolve(yes && !moved);
-      });
-      document.body.append(d);
-      d.showModal();
-      d.querySelector('[value=no]').focus(); // Enter sem querer não confirma nada destrutivo
-    });
-  }
-
-  const basePath = location.pathname.replace(/index\.html$/, '');
-  const trocaBtn = (cls) => (window.Mesa ? Mesa.botao(cls) : ''); // "Trocar de jogo"
-  const inviteUrl = (code) => `${location.origin}${basePath}?sala=${code}`;
-
-  function act(type, data) {
-    if (!S.room) return false;
-    try {
-      // toda ação diz de qual fase ela é (as regras recusam ação de uma fase que já passou)
-      S.room.act(type, { step: S.state ? S.state.step : 0, ...data });
-      return true;
-    } catch (e) {
-      toast(e.message);
-      return false;
-    }
-  }
-
-  // ---------- sala ----------
-
-  const GAME = G.definition();
-  const RESUME_MS = 12 * 60 * 60 * 1000;
-
-  function roomOptions() {
-    // Testes locais: ?brokers=ws://localhost:3901/mqtt e ?away=5 (só em localhost).
-    if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return {};
-    const opts = {};
-    if (params.get('brokers')) opts.brokers = params.get('brokers').split(',');
-    if (params.get('away')) opts.awayAfterMs = Number(params.get('away')) * 1000;
-    return opts;
-  }
-
-  function openRoom(code, joining) {
-    closeRoom();
-    const room = new Salas.Room(GAME, code, roomOptions());
-    S.room = room;
-    S.joining = joining || null;
-    room.subscribe(onRoomChange);
-    if (window.Mesa) Mesa.conecta(GAME.id, room, { convite: inviteUrl(room.code) });
-    room.start().catch((e) => {
-      if (S.room === room) goHome('', e.message);
-    });
-    const keep = ['brokers', 'away'].filter((k) => params.get(k)).map((k) => `&${k}=${encodeURIComponent(params.get(k))}`).join('');
-    history.replaceState(null, '', `${basePath}?sala=${room.code}${keep}`);
-    onRoomChange();
-    return room;
-  }
-
-  function closeRoom() {
-    if (window.Mesa) Mesa.desconecta();
-    if (S.room) S.room.close();
-    S.room = null;
-    S.state = null;
-    S.joining = null;
-    S.claim = null;
-  }
-
-  function goHome(code, error) {
-    closeRoom();
-    S.homeMode = code ? 'join' : 'create';
-    S.drafts.code = code || '';
-    S.homeError = error || '';
-    history.replaceState(null, '', basePath);
-    render();
-  }
-
-  function onRoomChange() {
-    const room = S.room;
-    if (!room || S.creating) return;
-    const cur = room.current;
-    if (!cur.player && S.joining) {
-      if (cur.found === 'found') {
-        const { name } = S.joining;
-        S.joining = null;
-        try {
-          room.join(name);
-          return;
-        } catch (e) {
-          if (e.code === 'name_taken' && e.player) S.claim = e.player;
-          else return goHome(room.code, e.message);
-        }
-      } else if (cur.found === 'missing') {
-        return goHome(room.code, 'Sala não encontrada. Confira o código.');
-      }
-    } else if (!cur.player && cur.removed) {
-      return goHome('', cur.removed === 'kicked' ? 'A mesa votou para tirar você desta sala.' : 'Você saiu desta sala em outro aparelho.');
-    } else if (!cur.player && !S.claim && cur.found === 'found') {
-      return goHome(room.code, room.playerId ? 'Você não está mais nessa sala. Entre de novo.' : '');
-    } else if (!cur.player && !S.claim && cur.found === 'missing') {
-      return goHome('', 'Essa sala não existe mais. Crie uma nova.');
-    }
-    S.state = cur.player && cur.state ? { ...G.viewFor(cur.state, cur.me, cur.roster, (id) => room.isOnline(id)), code: room.code } : null;
-    render();
-  }
-
-  function createRoom(name, code = Salas.newCode()) {
-    const room = openRoom(code);
-    S.creating = true;
-    try {
-      room.create(name, {});
-    } finally {
-      S.creating = false;
-    }
-    onRoomChange();
-  }
-
-  function lastRoom() {
-    const r = Salas.recentRooms(GAME.id)[0];
-    return r && r.playerId && Date.now() - r.at < RESUME_MS ? r : null;
-  }
-
-  // ---------- helpers ----------
-
   const byId = (st, id) => st.players.find((p) => p.id === id);
-  const nameOf = (st, id) => { const p = byId(st, id) || (st.cast || []).find((x) => x.id === id); return h(p ? p.name : 'Alguém'); };
-  const roleName = (r) => (r && ROLES[r] ? ROLES[r].nome : '');
+  const nameOf = (st, id) => {
+    const p = byId(st, id) || st.cast.find((x) => x.id === id);
+    return h(p ? p.name : 'Alguém');
+  };
   const alivePlayers = (st) => st.players.filter((p) => p.playing && p.alive);
-  const isHost = (st) => st.me === st.hostId;
+
+  /**
+   * A partida está esperando esta pessoa? De noite, a resposta é a mesma para todo papel: se só o celular da
+   * Mamãe Noel vibrasse depois, quando os Grinches decidem, a mesa ouviria.
+   */
+  function needsMe(st) {
+    if (st.phase === 'rena') return st.rena.id === st.me;
+    if (!st.amAlive) return false;
+    const me = byId(st, st.me);
+    return { papeis: !me.seen, night: !me.done, day: !me.vote }[st.phase];
+  }
+
+  /** Os votos do dia e quem está na frente (null: empate, ou ninguém votou). */
+  function tally(st) {
+    const count = {};
+    for (const p of alivePlayers(st)) if (p.vote) count[p.vote] = (count[p.vote] || 0) + 1;
+    const [first, second] = Object.entries(count).sort((a, b) => b[1] - a[1]);
+    return { count, leader: first && !(second && second[1] === first[1]) ? first[0] : null };
+  }
+
+  // ---------- componentes ----------
+
+  const NOBODY = { id: 'ninguem', name: 'Ninguém hoje' }; // na votação, entra na grade como se fosse uma pessoa
+
+  const dot = (p, cls = '', face = initial(p.name)) => `<span class="dot ${cls}" style="--c:${colorOf(p.id)}">${face}</span>`;
+  const roleTag = (r) => (r ? `<span class="tag tag-${ROLES[r].time}">${ROLES[r].emoji} ${ROLES[r].nome}</span>` : '');
+  const wait = (text) => `<p class="wait">${text}</p>`;
+  const news = (lines) => `<ul class="news">${lines.map((x) => `<li>${x}</li>`).join('')}</ul>`;
 
   const CAUSE = {
     grinch: (n) => `O Grinch levou ${n}`,
@@ -202,125 +82,88 @@
     saiu: (n) => `${n} saiu da sala`,
     mesa: (n) => `A mesa tirou ${n} da sala`,
   };
-  function deathLine(st, d) {
-    const n = `<b>${nameOf(st, d.id)}</b>`;
-    const r = d.role ? ` <span class="tag tag-${ROLES[d.role].time}">${ROLES[d.role].emoji} ${roleName(d.role)}</span>` : '';
-    return `<li>${(CAUSE[d.cause] || CAUSE.saiu)(n)}.${r}</li>`;
-  }
+  const deathLine = (st, d) => `${CAUSE[d.cause](`<b>${nameOf(st, d.id)}</b>`)}. ${roleTag(d.role)}`;
 
-  /** Este celular precisa agir agora? (vibra e marca o título) */
-  function needsMe(st) {
-    if (st.phase === 'rena') return !!st.rena && st.rena.id === st.me;
-    if (!st.myRole || !st.amAlive) return false;
-    if (st.phase === 'papeis') return !byId(st, st.me).seen;
-    if (st.phase === 'night') return !st.mine.done && !(st.mine.waiting);
-    if (st.phase === 'rena') return st.rena && st.rena.id === st.me;
-    if (st.phase === 'day') return !byId(st, st.me).vote;
-    return false;
-  }
+  /** A primeira linha do painel: em que noite ou dia está, e quantos já fizeram a parte deles. */
+  const progress = (label, done, total, what) => `
+    <p class="progress"><span class="kicker">${label}</span><span class="bar"><i style="width:${total ? (100 * done) / total : 0}%"></i></span>${done} de ${total} ${what}</p>`;
 
-  // ---------- componentes ----------
+  /** Uma tela da partida: o que se lê, a peça e os botões. */
+  const play = ({ top = '', title, lead, more = '', piece, dock = '' }) => `
+    <section class="painel">
+      ${top}
+      <h2>${title}</h2>
+      <p class="lead">${lead}</p>
+      ${more}
+    </section>
+    <section class="palco">${piece}</section>
+    ${dock ? `<footer class="dock">${dock}</footer>` : ''}`;
 
-  function dot(p, extra = '') {
-    return `<span class="dot${extra}" style="--c:${colorOf(p.id)}">${initial(p.name)}</span>`;
-  }
-
-  function roleCard(st, opts = {}) {
+  /** A carta do papel. Fechada é igual para todo mundo; aberta, tem a mesma cor e o mesmo tamanho em todo papel. */
+  function roleCard(st, cls = '') {
+    if (!S.showRole) {
+      return `
+        <button class="role-card ${cls}" data-action="flip" aria-pressed="false">
+          <span class="snow" aria-hidden="true">❄</span><b>Seu papel</b><small>Toque para ver<span>. Cubra a tela dos vizinhos.</span></small>
+        </button>`;
+    }
     const r = ROLES[st.myRole];
-    if (!r) return '';
-    const partners = st.myRole === 'grinch' ? st.players.filter((p) => p.id !== st.me && p.role === 'grinch') : [];
-    const peeks = st.peeks || [];
-    const open = opts.open ?? S.showRole;
+    const partners = st.players.filter((p) => p.id !== st.me && p.role === 'grinch');
+    const extra = [
+      st.myRole === 'grinch' && (partners.length ? `Com você: ${list(partners.map((p) => h(p.name)))}.` : 'Você é o único Grinch.'),
+      st.peeks.length && `Espiadas: ${st.peeks.map((x) => `${nameOf(st, x.id)} ${x.grinch ? 'é Grinch' : 'não é Grinch'}`).join(' · ')}.`,
+    ].filter(Boolean);
     return `
-      <button class="role-card ${open ? 'open' : ''} team-${r.time}" data-action="flip" aria-pressed="${open}">
-        <span class="role-back"><span class="snow" aria-hidden="true">❄</span><b>Seu papel</b><small>Toque para ver. Cubra a tela dos vizinhos.</small></span>
-        <span class="role-front">
-          <span class="role-emoji" aria-hidden="true">${r.emoji}</span>
-          <b class="role-name">${h(r.nome)}</b>
-          <span class="role-text">${h(r.resumo)}</span>
-          ${partners.length ? `<span class="role-extra">Com você: ${partners.map((p) => `<b>${h(p.name)}</b>`).join(', ')}</span>` : ''}
-          ${st.myRole === 'grinch' && !partners.length && opts.solo !== false ? '<span class="role-extra">Você é o único Grinch.</span>' : ''}
-          ${peeks.length ? `<span class="role-extra">Espiadas: ${peeks.map((x) => `${nameOf(st, x.id)} ${x.grinch ? '<b class="bad">é Grinch</b>' : 'não é Grinch'}`).join(' · ')}</span>` : ''}
-          <small class="role-hide">Toque para esconder</small>
-        </span>
+      <button class="role-card open" data-action="flip" aria-pressed="true">
+        <span class="role-emoji" aria-hidden="true">${r.emoji}</span>
+        <b class="role-name">${r.nome}</b>
+        <span class="role-text">${r.resumo}${extra.map((x) => ` <b>${x}</b>`).join('')}</span>
+        <small>Toque para esconder</small>
       </button>`;
   }
 
-  /** Lista de alvos para escolher. */
-  function targetList(st, { action, exclude = [], disabled = {}, picked = null, extra = '' }) {
-    const list = alivePlayers(st).filter((p) => !exclude.includes(p.id));
+  /** O palco de quem está no jogo: a carta numa faixa, em cima das pessoas. Aberta, ela ocupa o palco inteiro. */
+  const withCard = (st, above, below) => (S.showRole ? roleCard(st) : above + roleCard(st, 'strip') + below);
+
+  /** Uma pessoa na grade. Com `action` é um botão; se não dá para escolher, `why` diz o motivo a quem tocar. */
+  function tile(p, { action = '', on = false, why = '', face, small = [], count = 0, off = false, cls = '' } = {}) {
+    const tag = action ? 'button' : 'div';
+    const attrs = action ? `data-action="${action}" data-id="${h(p.id)}" aria-pressed="${on}" ${why ? `data-why="${why}"` : ''} ${off ? 'disabled' : ''}` : '';
+    const line = small.filter(Boolean).join(' ');
     return `
-      <div class="targets" role="radiogroup">
-        ${list.map((p) => {
-          const why = disabled[p.id];
-          const on = (S.sel ?? picked) === p.id;
-          return `<button class="target${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-action="sel" data-id="${h(p.id)}" ${why ? `disabled title="${h(why)}"` : ''}>
-            ${dot(p)}<span class="t-name">${h(p.name)}${p.id === st.me ? ' <small>(você)</small>' : ''}${why ? `<small>${h(why)}</small>` : ''}${p.role === 'grinch' && st.myRole === 'grinch' ? '<small>Grinch</small>' : ''}</span>
-          </button>`;
-        }).join('')}
-        ${extra}
-      </div>
-      <button class="btn btn-go btn-wide" data-action="${action}" ${S.sel ?? picked ? '' : 'disabled'}>Confirmar</button>`;
+      <${tag} class="target ${cls}" ${attrs}>
+        ${p === NOBODY ? '' : dot(p, '', face)}<span class="t-name">${h(p.name)}${line ? `<small>${line}</small>` : ''}</span>${count ? `<b class="count">${count}</b>` : ''}
+      </${tag}>`;
   }
 
-  function nightProgress(st) {
-    const list = st.nightProgress;
-    const done = list.filter((x) => x.done).length;
-    return `<p class="progress"><span class="bar"><i style="width:${list.length ? (100 * done) / list.length : 0}%"></i></span>${done} de ${list.length} prontos</p>`;
+  /** As pessoas em colunas: `c` num palco estreito, `w` num largo. Quem escolhe é o CSS. */
+  function grid(tiles) {
+    const n = tiles.length;
+    const c = n > 10 ? 3 : 2;
+    const w = n > 12 ? 4 : n === 3 || n > 4 ? 3 : 2;
+    return `<div class="targets" style="--c:${c};--cr:${Math.ceil(n / c)};--w:${w};--wr:${Math.ceil(n / w)}">${tiles.join('')}</div>`;
   }
 
-  // ---------- telas ----------
-
-  function resumeView() {
-    const r = lastRoom();
-    if (!r) return '';
-    return `
-      <div class="panel resume">
-        <p>Você estava na sala <b>${h(r.code)}</b>${r.name ? ` como <b>${h(r.name)}</b>` : ''}.</p>
-        <button class="btn btn-go btn-wide" type="button" data-action="resume" data-code="${h(r.code)}">Voltar para a sala</button>
-      </div>`;
+  /** Quem está na vila e quem já saiu, para quem só assiste. O fantasma vê também os papéis. */
+  function villageGrid(st) {
+    const people = st.players.filter((p) => p.playing).sort((a, b) => b.alive - a.alive);
+    return grid(people.map((p) => {
+      const { emoji, nome } = ROLES[p.role] || {};
+      return tile(p, { face: emoji, cls: p.alive ? '' : 'out', small: [nome, p.alive ? p.away && '(ausente)' : '(fora do jogo)'] });
+    }));
   }
 
-  function claimView() {
-    const p = S.claim;
-    return `
-      <section class="stage">
-        <h2>Já tem ${h(p.name)} nessa sala</h2>
-        <p class="lead">É você em outro celular (ou abriu o site de novo)? Dá para continuar de onde parou, com o mesmo papel.</p>
-        <div class="split">
-          <button class="btn btn-go btn-wide" data-action="claim">Sou eu, continuar como ${h(p.name)}</button>
-          <button class="btn btn-ghost btn-wide" data-action="claimCancel">Não sou eu, usar outro nome</button>
-        </div>
-      </section>`;
-  }
+  // ---------- início e espera ----------
 
   function homeView() {
-    const d = S.drafts;
-    const join = S.homeMode === 'join';
     return `
       <header class="hero">
         <p class="kicker">um cidade dorme de Natal</p>
         <h1 class="logo">Noite Feliz</h1>
         <p class="tagline">O Grinch está escondido na vila. Toda noite ele leva alguém do Natal; todo dia a vila vota em quem acha que é ele.</p>
       </header>
-      ${resumeView()}
-      <form class="panel home-form" data-form="home" novalidate>
-        <label class="field"><span>Seu nome</span>
-          <input class="input" data-draft="name" maxlength="18" autocomplete="nickname" placeholder="Como te chamam?" enterkeyhint="go" value="${h(d.name)}">
-        </label>
-        ${join ? `
-          <label class="field"><span>Código da sala</span>
-            <input class="input input-code" data-draft="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD" enterkeyhint="go" value="${h(d.code)}">
-          </label>` : ''}
-        ${S.homeError ? `<p class="err" role="alert">${h(S.homeError)}</p>` : ''}
-        <div class="split">
-          ${join
-            ? `<button class="btn btn-go btn-wide" type="submit">Entrar na sala</button>
-               <button class="btn btn-ghost btn-wide" type="button" data-action="mode" data-mode="create">Criar uma sala nova</button>`
-            : `<button class="btn btn-go btn-wide" type="submit">Criar sala</button>
-               <button class="btn btn-ghost btn-wide" type="button" data-action="mode" data-mode="join">Entrar com código</button>`}
-        </div>
-      </form>
+      ${resumeBox()}
+      ${homeForm()}
       <details class="howto">
         <summary>Como se joga</summary>
         <ol class="steps">
@@ -331,7 +174,7 @@
           <li>A vila ganha quando não sobrar nenhum Grinch. Os Grinches ganham quando forem tantos quanto o resto. O Boneco de neve ganha sozinho se a vila votar nele.</li>
         </ol>
         <div class="roles-list">
-          ${Object.entries(ROLES).map(([k, r]) => `<p><span class="tag tag-${r.time}">${r.emoji} ${h(r.nome)}</span> ${h(r.resumo)}</p>`).join('')}
+          ${Object.entries(ROLES).map(([k, r]) => `<p>${roleTag(k)} ${r.resumo}</p>`).join('')}
         </div>
       </details>
       <a class="igoteca-link" href="https://igorcruzf.github.io/">Mais jogos na <b>Igoteca</b></a>`;
@@ -348,574 +191,336 @@
       problem = e.message;
     }
     const toggle = (r) => {
-      const on = !!s[r];
-      return host
-        ? `<button class="chip${on ? ' on' : ''}" data-action="toggleRole" data-role="${r}" aria-pressed="${on}">${ROLES[r].emoji} ${h(ROLES[r].nome)}</button>`
-        : on ? `<span class="chip on">${ROLES[r].emoji} ${h(ROLES[r].nome)}</span>` : '';
+      const label = `${ROLES[r].emoji} ${ROLES[r].nome}`;
+      if (host) return `<button class="chip${s[r] ? ' on' : ''}" data-action="toggleRole" data-id="${r}" aria-pressed="${!!s[r]}">${label}</button>`;
+      return s[r] ? `<span class="chip on">${label}</span>` : '';
     };
     return `
       <div class="block">
-        <p class="section-title">Papéis ${st.setup ? '' : '<small>(sugeridos para ' + n + ' pessoas)</small>'}</p>
+        <p class="section-title">Papéis ${st.setup ? '' : `<small>(sugeridos para ${n} pessoas)</small>`}</p>
         <div class="stepper">
           <span>${ROLES.grinch.emoji} Grinches</span>
-          ${host ? `<button class="round" data-action="grinchCount" data-d="-1" aria-label="Menos um Grinch">−</button>` : ''}
+          ${host ? '<button class="round" data-action="grinchCount" data-n="-1" aria-label="Menos um Grinch">−</button>' : ''}
           <b>${s.grinch}</b>
-          ${host ? `<button class="round" data-action="grinchCount" data-d="1" aria-label="Mais um Grinch">+</button>` : ''}
+          ${host ? '<button class="round" data-action="grinchCount" data-n="1" aria-label="Mais um Grinch">+</button>' : ''}
         </div>
         <div class="chips">${G.SPECIALS.map(toggle).join('')}</div>
         <p class="hint">O resto da mesa é ${ROLES.crianca.emoji} Criança boazinha.</p>
         ${host ? `
           <label class="switch"><input type="checkbox" data-action="reveal" ${st.revealRoles ? 'checked' : ''}> Mostrar o papel de quem sai</label>
           ${st.setup ? '<button class="link" data-action="suggested">Voltar para a sugestão</button>' : ''}` : `<p class="hint">${st.revealRoles ? 'O papel de quem sai aparece para todos.' : 'O papel de quem sai fica em segredo.'}</p>`}
-        ${problem && n >= G.MIN_PLAYERS ? `<p class="err">${h(problem)}</p>` : ''}
+        ${problem && n >= G.MIN_PLAYERS ? `<p class="err">${problem}</p>` : ''}
       </div>`;
   }
 
   function lobbyView(st) {
-    const present = st.players.filter((p) => !p.away).length;
-    const missing = Math.max(0, st.minPlayers - present);
+    const missing = Math.max(0, st.minPlayers - st.players.filter((p) => !p.away).length);
     const host = byId(st, st.hostId);
     return `
       <section class="stage">
         <h2>Chame a vila</h2>
         <p class="lead">Quem for jogar entra pelo link ou digita o código. Se alguém fechar o app, é só abrir de novo: volta para a mesma sala, com o mesmo papel.</p>
         <div class="code-tiles" aria-label="Código da sala ${st.code.split('').join(' ')}">${st.code.split('').map((c) => `<span>${c}</span>`).join('')}</div>
-        <div class="block convite"><button class="btn btn-line" data-action="share">Convidar</button>${trocaBtn('btn btn-line')}</div>
+        <div class="convite"><button class="btn btn-line" data-action="share">Convidar</button>${trocaBtn('btn btn-line')}</div>
         <div class="block">
-          <p class="section-title">${st.players.length} ${st.players.length === 1 ? 'pessoa' : 'pessoas'} na sala</p>
-          <ul class="people">${st.players.map((p) => `<li>${dot(p, p.away ? ' off' : '')}<span>${h(p.name)}${p.id === st.hostId ? ' <small>organiza</small>' : ''}${p.away ? ' <small>ausente</small>' : ''}</span></li>`).join('')}</ul>
+          <p class="section-title">${plural(st.players.length, 'pessoa', 'pessoas')} na sala</p>
+          <ul class="people">${st.players.map((p) => `<li>${dot(p, p.away ? 'off' : '')}<span>${h(p.name)}${p.id === st.hostId ? ' <small>organiza</small>' : ''}${p.away ? ' <small>ausente</small>' : ''}</span></li>`).join('')}</ul>
         </div>
         ${setupView(st)}
-        ${isHost(st)
-          ? `<button class="btn btn-go btn-wide" data-action="start" ${missing ? 'disabled' : ''}>${missing ? `Falta${missing > 1 ? 'm' : ''} ${missing} ${missing > 1 ? 'pessoas' : 'pessoa'}` : 'Distribuir os papéis'}</button>`
-          : `<p class="wait">Esperando ${h(host ? host.name : 'quem organiza')} começar…</p>`}
-      </section>`;
+      </section>
+      <footer class="dock">${isHost(st)
+        ? `<button class="btn btn-go" data-action="start" ${missing ? 'disabled' : ''}>${missing ? `Falta${missing > 1 ? 'm' : ''} ${plural(missing, 'pessoa', 'pessoas')}` : 'Distribuir os papéis'}</button>`
+        : wait(`Esperando ${h(host ? host.name : 'quem organiza')} começar…`)}</footer>`;
   }
 
-  const notSeen = (st) => st.players.filter((p) => p.playing && !p.seen && !p.away);
-  const sleepBtn = (st, waiting) => (isHost(st) && waiting.length ? `<button class="link" data-action="sleep">Começar a noite sem esperar ${waiting.map((p) => h(p.name)).join(', ')}</button>` : '');
+  // ---------- papéis ----------
 
-  function spectatorView(st) {
-    return `
-      <section class="stage">
-        <h2>Partida em andamento</h2>
-        <p class="lead">Você chegou no meio. Acompanhe por aqui; na próxima partida você entra.</p>
-        ${aliveView(st)}
-        ${st.phase === 'papeis' ? sleepBtn(st, notSeen(st)) : ''}
-      </section>`;
-  }
-
-  function aliveView(st) {
-    const out = st.players.filter((p) => p.playing && !p.alive);
-    return `
-      <div class="block">
-        <p class="section-title">Na vila (${alivePlayers(st).length})</p>
-        <ul class="people">${alivePlayers(st).map((p) => `<li>${dot(p, p.away ? ' off' : '')}<span>${h(p.name)}${p.role && p.id !== st.me ? ` <small class="tag tag-${ROLES[p.role].time}">${ROLES[p.role].emoji} ${roleName(p.role)}</small>` : ''}${p.away ? ' <small>ausente</small>' : ''}</span></li>`).join('')}</ul>
-        ${out.length ? `<p class="section-title">Fora do jogo</p>
-        <ul class="people out">${out.map((p) => `<li>${dot(p, ' off')}<span>${h(p.name)}${p.role ? ` <small class="tag tag-${ROLES[p.role].time}">${ROLES[p.role].emoji} ${roleName(p.role)}</small>` : ''}</span></li>`).join('')}</ul>` : ''}
-      </div>`;
-  }
+  const GHOST = 'Você é um fantasma do Natal passado: fique quietinho e veja tudo.';
+  const WATCHER = 'Você chegou no meio. Acompanhe por aqui; na próxima partida você entra.';
 
   function rolesView(st) {
-    const me = byId(st, st.me);
-    const waiting = notSeen(st);
-    return `
-      <section class="stage">
-        <h2>Seu papel</h2>
-        <p class="lead">Veja escondido e não conte para ninguém.</p>
-        ${roleCard(st)}
-        ${me.seen
-          ? `<p class="wait">Esperando ${waiting.length} ${waiting.length === 1 ? 'pessoa' : 'pessoas'} ver o papel…</p>`
-          : `<button class="btn btn-go btn-wide" data-action="seen">Já vi. A vila pode dormir</button>`}
-        ${me.seen ? sleepBtn(st, waiting) : ''}
-      </section>`;
+    const waiting = alivePlayers(st).filter((p) => !p.seen);
+    const names = waiting.length > 3 ? plural(waiting.length, 'pessoa', 'pessoas') : list(waiting.map((p) => h(p.name)));
+    const sleep = isHost(st) ? `<button class="link" data-action="sleep">Começar a noite sem esperar ${names}</button>` : '';
+    if (!st.amAlive) return play({ title: 'Partida em andamento', lead: st.ghost ? GHOST : WATCHER, piece: villageGrid(st), dock: sleep });
+    return play({
+      title: 'Seu papel',
+      lead: 'Veja escondido e não conte para ninguém.',
+      piece: roleCard(st),
+      dock: byId(st, st.me).seen
+        ? wait(`Esperando ${plural(waiting.length, 'pessoa', 'pessoas')} ver o papel…`) + sleep
+        : '<button class="btn btn-go" data-action="seen">Já vi. A vila pode dormir</button>',
+    });
   }
 
+  // ---------- noite ----------
+
+  const DONE = 'Pronto. Até a vila acordar, mexa no celular como se estivesse pensando 😉';
+  const OTHER = 'Escolha outra pessoa.';
+  const NONE = 'Ninguém por enquanto'; // o botão de quem pode deixar sem marcar ninguém
+
+  /** O que muda na tela da noite em cada papel. Quem não está aqui só marca de quem desconfia. */
+  const TURNS = {
+    grinch(st, { team, locked }) {
+      const picked = (id) => team.filter((x) => x.pick === id && x.id !== st.me).map((x) => nameOf(st, x.id));
+      return {
+        done: locked ? DONE : 'Os Grinches ainda não marcaram a mesma pessoa.',
+        why: (p) => (p.role === 'grinch' ? 'Grinch não ataca Grinch.' : ''),
+        small(p) {
+          if (p.role === 'grinch') return p.id === st.me ? '' : 'Grinch';
+          const by = picked(p.id);
+          return by.length > 1 ? `${by.length} marcaram` : by.length ? `${by[0]} marcou` : '';
+        },
+      };
+    },
+    noel(st, { lastProtected }) {
+      return {
+        why: (p) => (p.id === lastProtected ? 'Não dá para proteger a mesma pessoa duas noites seguidas.' : ''),
+        small: (p) => (p.id === lastProtected ? 'já foi ontem' : ''),
+      };
+    },
+    duende(st, { done }) {
+      const peek = done && st.peeks[st.peeks.length - 1];
+      return peek ? { final: true, done: `<b>${nameOf(st, peek.id)} ${peek.grinch ? 'é Grinch!</b> 😈' : 'não é Grinch.</b>'} Guarde isso com você. Espere a vila acordar.` } : {};
+    },
+    /** Tocar em quem foi atacado é o chocolate quente; em outra pessoa, o carvão. */
+    mamae(st, { waiting, victim, used }, sel) {
+      if (waiting) return { label: 'Espere um pouquinho', off: true, why: () => '' };
+      const name = (id) => `<b>${id === st.me ? 'você' : nameOf(st, id)}</b>`;
+      const left = used.cocoa && used.coal ? 'O chocolate quente e o carvão acabaram.'
+        : used.cocoa ? 'O chocolate acabou. Dá para dar carvão a alguém.'
+        : used.coal ? 'Toque no nome para salvar; o carvão acabou.'
+        : 'Tocar no nome salva; em outro, dá carvão.';
+      return {
+        none: NONE,
+        lead: !sel ? `Atacaram ${name(victim)}. ${left}`
+          : sel === victim ? `Salvar ${name(sel)} com o chocolate quente? Só dá uma vez.`
+          : `Dar carvão para ${name(sel)}, que sai ao amanhecer? Só dá uma vez.`,
+        why(p) {
+          if (p.id === victim) return used.cocoa ? 'Você já usou o chocolate quente.' : '';
+          return p.id === st.me ? OTHER : used.coal ? 'Você já usou o carvão.' : '';
+        },
+        small: (p) => (p.id === victim ? 'foi o alvo' : ''),
+      };
+    },
+  };
+
+  /** O resultado da votação de ontem: encerrar a votação já faz anoitecer, e ele só aparece aqui. */
   function yesterdayView(st) {
     const r = st.dayResult;
     if (!r || st.nightNo < 2) return '';
-    const lastDay = st.deaths.filter((d) => d.day === st.dayNo && d.at !== 'night');
-    if (r.tie) return '<div class="news"><p>Ontem deu empate na votação: ninguém saiu.</p></div>';
-    if (!r.out) return '<div class="news"><p>Ontem a vila decidiu não mandar ninguém embora.</p></div>';
-    return `<div class="news"><ul>${lastDay.map((d) => deathLine(st, d)).join('')}</ul></div>`;
+    if (r.tie) return news(['Ontem deu empate na votação: ninguém saiu.']);
+    if (!r.out) return news(['Ontem a vila decidiu não mandar ninguém embora.']);
+    return news(st.deaths.filter((d) => d.day === st.dayNo && d.at !== 'night').map((d) => deathLine(st, d)));
   }
 
-  function nightAction(st) {
-    const m = st.mine;
-    const role = st.myRole;
-    if (m.done && role !== 'duende' && !S.redo) {
-      return `<div class="done-box"><p class="big">Pronto.</p><p>Espere a vila acordar. Continue mexendo no celular como se estivesse pensando 😉</p>
-        ${role === 'grinch' && !m.locked ? '<p class="warn">Os Grinches ainda não marcaram a mesma pessoa.</p>' : ''}
-        ${role === 'grinch' ? grinchTeam(st) : ''}
-        ${role !== 'mamae' ? '<button class="link" data-action="redo">Mudar minha escolha</button>' : ''}
-      </div>`;
-    }
-    switch (role) {
-      case 'grinch':
-        return `<p class="ask">${ROLES.grinch.noite}</p>${grinchTeam(st)}${targetList(st, { action: 'grinch', exclude: st.players.filter((p) => p.role === 'grinch').map((p) => p.id), picked: m.pick })}`;
-      case 'noel':
-        return `<p class="ask">${ROLES.noel.noite}</p>${targetList(st, { action: 'noel', picked: m.pick, disabled: m.lastProtected ? { [m.lastProtected]: 'protegido ontem' } : {} })}`;
-      case 'duende': {
-        if (m.done) {
-          const last = st.peeks[st.peeks.length - 1];
-          return `<div class="done-box peek ${last.grinch ? 'is-grinch' : ''}"><p class="big">${nameOf(st, last.id)} ${last.grinch ? 'É GRINCH! 😈' : 'não é Grinch.'}</p><p>Guarde isso com você. Espere a vila acordar.</p></div>`;
-        }
-        return `<p class="ask">${ROLES.duende.noite}</p>${targetList(st, { action: 'duende', exclude: [st.me] })}`;
-      }
-      case 'mamae': {
-        if (m.waiting) return `<div class="done-box"><p class="big">Esperando o Grinch…</p><p>Assim que os Grinches decidirem, você vê quem foi atacado.</p></div>`;
-        if (S.coal) {
-          return `<p class="ask">Para quem vai o carvão? A pessoa sai do jogo ao amanhecer.</p>${targetList(st, { action: 'mamaeCoal', exclude: [st.me] })}<button class="link" data-action="coalCancel">Voltar</button>`;
-        }
-        return `
-          <p class="ask">${m.victim ? `O Grinch atacou <b>${nameOf(st, m.victim)}</b>${m.victim === st.me ? ' (você!)' : ''}.` : 'O Grinch não atacou ninguém esta noite.'}</p>
-          <div class="split">
-            ${m.victim ? `<button class="btn btn-go btn-wide" data-action="mamaeSave" ${m.used.cocoa ? 'disabled' : ''}>☕ Salvar com chocolate quente${m.used.cocoa ? ' (já usou)' : ''}</button>` : ''}
-            <button class="btn btn-line btn-wide" data-action="coal" ${m.used.coal ? 'disabled' : ''}>🪨 Dar carvão para alguém${m.used.coal ? ' (já usou)' : ''}</button>
-            <button class="btn btn-ghost btn-wide" data-action="mamaeNone">Não fazer nada</button>
-          </div>`;
-      }
-      default:
-        return `<p class="ask">${ROLES[role].noite}</p>${targetList(st, { action: 'suspect', exclude: [st.me], extra: `<button class="target none${S.sel === 'ninguem' ? ' on' : ''}" data-action="sel" data-id="ninguem"><span class="t-name">Ninguém por enquanto</span></button>` })}`;
-    }
-  }
-
-  function grinchTeam(st) {
-    const team = st.mine.team || [];
-    if (team.length < 2) return '';
-    return `<ul class="team">${team.map((x) => `<li><b>${nameOf(st, x.id)}</b> → ${x.pick ? nameOf(st, x.pick) : '<i>escolhendo…</i>'}</li>`).join('')}</ul>`;
-  }
-
+  /**
+   * De longe, a noite é igual em todos os celulares: as mesmas pessoas na mesma ordem, a carta fechada no mesmo lugar
+   * e um botão só, sempre aceso. Só o texto muda, e ninguém descobre um papel, nem quem já terminou, pelo desenho.
+   * Por isso quem não pode ser escolhido não fica apagado: o motivo aparece se tocarem nele.
+   */
   function nightView(st) {
-    const host = isHost(st);
-    let body;
-    if (!st.myRole) body = spectatorView(st);
-    else if (!st.amAlive) {
-      body = `<p class="lead">Você é um fantasma do Natal passado: fique quietinho e veja tudo.</p>${aliveView(st)}`;
-    } else {
-      body = `${roleCard(st)}${nightAction(st)}`;
-    }
-    return `
-      <section class="stage night">
-        <p class="kicker">Noite ${st.nightNo}</p>
-        <h2>A vila dorme</h2>
-        ${yesterdayView(st)}
-        ${body}
-        ${nightProgress(st)}
-        ${host ? `<button class="link small" data-action="dawn">Amanhecer agora (alguém travou)</button>` : ''}
-      </section>`;
+    const people = alivePlayers(st);
+    const top = progress(`Noite ${st.nightNo}`, people.filter((p) => p.done).length, people.length, 'prontos');
+    const title = 'A vila dorme';
+    const dawn = isHost(st) ? '<button class="link" data-action="dawn">Amanhecer agora (alguém travou)</button>' : '';
+    if (!st.amAlive) return play({ top, title, lead: st.ghost ? GHOST : WATCHER, piece: yesterdayView(st) + villageGrid(st), dock: dawn });
+
+    const done = st.mine.done && !S.redo;
+    const sel = done ? st.mine.pick : S.sel;
+    const turn = {
+      action: st.myRole,
+      lead: ROLES[st.myRole].noite,
+      done: DONE,
+      why: (p) => (p.id === st.me ? OTHER : ''),
+      small: () => '',
+      ...(TURNS[st.myRole] ? TURNS[st.myRole](st, st.mine, sel) : { action: 'suspect', none: NONE }),
+    };
+    const button = done
+      ? { action: 'redo', label: turn.final ? 'Espere a vila acordar' : 'Mudar minha escolha', off: turn.final }
+      : { action: turn.action, label: turn.label || (sel ? 'Confirmar' : turn.none || 'Escolha uma pessoa'), off: turn.off || !(sel || turn.none) };
+    const tiles = people.map((p) => tile(p, { action: 'sel', on: p.id === sel, why: turn.why(p), small: [p.id === st.me && 'você', turn.small(p)] }));
+    return play({
+      top,
+      title,
+      lead: done ? turn.done : turn.lead,
+      piece: withCard(st, yesterdayView(st), grid(tiles)),
+      dock: `<button class="btn btn-go" data-action="${button.action}" ${button.off ? 'disabled' : ''}>${button.label}</button>${dawn}`,
+    });
   }
+
+  // ---------- rena e dia ----------
 
   function renaView(st) {
-    const r = st.rena;
-    const mine = r.id === st.me;
-    const host = isHost(st);
-    const rp = byId(st, r.id);
-    const away = !rp || rp.away || !rp.online;
-    return `
-      <section class="stage">
-        <p class="kicker">🦌 Coice da Rena</p>
-        <h2>${mine ? 'Você saiu, mas não sozinha' : `${nameOf(st, r.id)} era a Rena!`}</h2>
-        ${st.news.length ? `<div class="news"><ul>${st.news.map((d) => deathLine(st, d)).join('')}</ul></div>` : ''}
-        ${mine || (host && away)
-          ? `<p class="ask">${mine ? 'Escolha quem leva o coice e sai do jogo junto com você.' : `${nameOf(st, r.id)} está sem conexão: combinem na mesa e escolha por ela.`}</p>${targetList(st, { action: 'coice' })}`
-          : '<p class="wait">A Rena está escolhendo quem leva o coice…</p>'}
-      </section>`;
+    const { id } = st.rena;
+    const mine = id === st.me;
+    const rena = byId(st, id);
+    const picks = mine || (isHost(st) && (!rena || rena.away || !rena.online)); // sem conexão: quem organiza escolhe por ela
+    return play({
+      top: '<p class="progress"><span class="kicker">🦌 Coice da Rena</span></p>',
+      title: mine ? 'Você saiu, mas não sozinha' : `${nameOf(st, id)} era a Rena!`,
+      lead: mine ? 'Escolha quem leva o coice e sai do jogo junto com você.'
+        : picks ? `${nameOf(st, id)} está sem conexão: combinem na mesa e escolha por ela.`
+        : 'A Rena está escolhendo quem leva o coice…',
+      piece: news(st.news.map((d) => deathLine(st, d))) + grid(alivePlayers(st).map((p) => tile(p, { action: picks && 'sel', on: p.id === S.sel }))),
+      dock: picks ? `<button class="btn btn-go" data-action="coice" ${S.sel ? '' : 'disabled'}>Confirmar</button>` : '',
+    });
   }
 
   function dayView(st) {
     const me = byId(st, st.me);
     const voters = alivePlayers(st);
-    const count = {};
-    for (const p of voters) if (p.vote) count[p.vote] = (count[p.vote] || 0) + 1;
-    const voted = voters.filter((p) => p.vote).length;
-    const news = st.news;
-    const ln = st.lastNight;
-    const story = news.length
-      ? `<ul>${news.map((d) => deathLine(st, d)).join('')}</ul>${ln && ln.saved ? '<p>E mais: o Grinch atacou outra pessoa, mas alguém salvou o Natal dela.</p>' : ''}`
-      : ln && ln.saved ? '<p>O Grinch atacou, mas alguém salvou o Natal! Ninguém saiu.</p>' : '<p>Noite tranquila: ninguém saiu.</p>';
-    const canVote = st.myRole && st.amAlive;
-    const sus = (st.suspicions || []).slice(0, 4);
-    const leader = Object.entries(count).sort((a, b) => b[1] - a[1]);
-    const tie = leader.length > 1 && leader[0][1] === leader[1][1];
-    return `
-      <section class="stage day">
-        <p class="kicker">Dia ${st.dayNo}</p>
-        <h2>Bom dia, vila!</h2>
-        <div class="news">${story}</div>
-        ${sus.length ? `<p class="hint">Desconfianças da noite: ${sus.map((x) => `${nameOf(st, x.id)} (${x.votes})`).join(', ')}</p>` : ''}
-        ${!st.myRole ? spectatorView(st) : !st.amAlive ? '<p class="lead">Você está fora: só assiste (e não pode dar dica!).</p>' : ''}
-        <p class="section-title">Quem a vila manda embora? <small>${voted} de ${voters.length} votaram</small></p>
-        <div class="targets votes">
-          ${voters.map((p) => {
-            const on = me && me.vote === p.id;
-            const who = voters.filter((v) => v.vote === p.id);
-            // ninguém vota em si mesmo (o nome continua na lista para ver quem votou em você)
-            return `<button class="target${on ? ' on' : ''}" data-action="vote" data-id="${h(p.id)}" ${canVote && p.id !== st.me ? '' : 'disabled'}>
-              ${dot(p)}<span class="t-name">${h(p.name)}${p.id === st.me ? ' <small>(você)</small>' : ''}${who.length ? `<small>${who.map((v) => h(v.name)).join(', ')}</small>` : ''}</span>
-              ${count[p.id] ? `<b class="count">${count[p.id]}</b>` : ''}
-            </button>`;
-          }).join('')}
-          <button class="target none${me && me.vote === 'ninguem' ? ' on' : ''}" data-action="vote" data-id="ninguem" ${canVote ? '' : 'disabled'}><span class="t-name">Ninguém hoje${count.ninguem ? `<small>${voters.filter((v) => v.vote === 'ninguem').map((v) => h(v.name)).join(', ')}</small>` : ''}</span>${count.ninguem ? `<b class="count">${count.ninguem}</b>` : ''}</button>
-        </div>
-        ${isHost(st)
-          ? `<button class="btn btn-go btn-wide" data-action="closeVote" data-tie="${tie}" data-leader="${leader.length ? h(leader[0][0]) : ''}">Encerrar votação</button>`
-          : '<p class="wait">Quem organiza encerra a votação quando a vila decidir.</p>'}
-        ${st.myRole && st.amAlive ? roleCard(st) : ''}
-      </section>`;
+    const { count } = tally(st);
+    const { saved } = st.lastNight;
+    const story = st.news.length
+      ? [...st.news.map((d) => deathLine(st, d)), saved && 'E mais: o Grinch atacou outra pessoa, mas alguém salvou o Natal dela.'].filter(Boolean)
+      : [saved ? 'O Grinch atacou, mas alguém salvou o Natal! Ninguém saiu.' : 'Noite tranquila: ninguém saiu.'];
+    const suspects = st.suspicions.slice(0, 4).map((x) => `${nameOf(st, x.id)} (${x.votes})`);
+    // ninguém vota em si mesmo: o nome continua na lista para a pessoa ver quem votou nela
+    const tiles = [...voters, NOBODY].map((p) => tile(p, {
+      action: st.amAlive && 'vote',
+      on: me.vote === p.id,
+      off: p.id === st.me,
+      small: [p.id === st.me && 'você', list(voters.filter((v) => v.vote === p.id).map((v) => h(v.name)))],
+      count: count[p.id],
+      cls: p === NOBODY ? 'none' : '',
+    }));
+    return play({
+      top: progress(`Dia ${st.dayNo}`, voters.filter((p) => p.vote).length, voters.length, 'votaram'),
+      title: 'Bom dia, vila!',
+      lead: st.amAlive ? 'Quem a vila manda embora?' : st.ghost ? 'Você está fora: só assiste (e não pode dar dica!).' : WATCHER,
+      more: suspects.length ? `<p class="hint">Desconfianças da noite: ${suspects.join(', ')}</p>` : '',
+      piece: st.amAlive ? withCard(st, news(story), grid(tiles)) : news(story) + grid(tiles),
+      dock: isHost(st) ? '<button class="btn btn-go" data-action="closeVote">Encerrar votação</button>' : wait('Quem organiza encerra a votação quando a vila decidir.'),
+    });
   }
 
+  // ---------- fim ----------
+
   const WIN = {
-    vila: { t: 'A vila salvou o Natal! 🎄', c: 'vila' },
-    grinch: { t: 'O Grinch roubou o Natal! 😈', c: 'grinch' },
-    boneco: { t: 'O Boneco de neve ganhou sozinho! ⛄', c: 'boneco' },
+    vila: 'A vila salvou o Natal! 🎄',
+    grinch: 'O Grinch roubou o Natal! 😈',
+    boneco: 'O Boneco de neve ganhou sozinho! ⛄',
   };
 
+  /** Quando foi. Entre a noite e o dia seguinte (o coice da Rena, alguém que saiu), ainda conta como noite. */
+  const when = (d) => (!d.night ? 'antes da noite 1' : d.at === 'night' || d.night > d.day ? `noite ${d.night}` : `dia ${d.day}`);
+
   function endView(st) {
-    const w = WIN[st.winner] || WIN.vila;
-    const players = st.cast || st.players.filter((p) => p.playing);
-    const mine = st.myRole && (ROLES[st.myRole].time === st.winner);
+    const won = st.winner && `
+      <p class="kicker">Fim da partida</p>
+      <h2 class="win win-${st.winner}">${WIN[st.winner]}</h2>
+      ${st.myRole ? `<p class="lead">${ROLES[st.myRole].time === st.winner ? 'Você ganhou!' : 'Não foi dessa vez.'}</p>` : ''}`;
     return `
-      <section class="stage end">
-        <p class="kicker">Fim da partida</p>
-        <h2 class="win win-${w.c}">${w.t}</h2>
-        ${st.myRole ? `<p class="lead">${mine ? 'Você ganhou!' : 'Não foi dessa vez.'}</p>` : ''}
-        <ul class="people reveal">${players.map((p) => `<li class="${p.alive ? '' : 'out'}">${dot(p)}<span>${h(p.name)} <small class="tag tag-${ROLES[p.role].time}">${ROLES[p.role].emoji} ${roleName(p.role)}</small>${p.alive ? '' : ' <small>saiu</small>'}</span></li>`).join('')}</ul>
-        ${st.deaths.length ? `<details class="howto"><summary>O que aconteceu</summary><ol class="steps">${st.deaths.map((d) => deathLine(st, d).replace(/^<li>/, `<li><small>${d.at === 'night' ? `noite ${d.night}` : `dia ${d.day}`}</small> `)).join('')}</ol></details>` : ''}
-        ${isHost(st)
-          ? `<div class="split"><button class="btn btn-go btn-wide" data-action="start">Jogar de novo</button><button class="btn btn-ghost btn-wide" data-action="lobby">Mudar os papéis</button></div>`
-          : '<p class="wait">Quem organiza começa a próxima partida.</p>'}
-        ${trocaBtn('btn btn-line btn-wide')}
-      </section>`;
+      <section class="stage">
+        ${won || '<h2 class="win">Partida encerrada</h2>'}
+        <ul class="people">${st.cast.map((p) => `<li class="${p.alive ? '' : 'out'}">${dot(p)}<span>${h(p.name)} ${roleTag(p.role)}${p.alive ? '' : ' <small>saiu</small>'}</span></li>`).join('')}</ul>
+        ${st.deaths.length ? `<details class="howto"><summary>O que aconteceu</summary><ol class="steps">${st.deaths.map((d) => `<li><small>${when(d)}</small> ${deathLine(st, d)}</li>`).join('')}</ol></details>` : ''}
+        <div class="convite">${trocaBtn('btn btn-line')}</div>
+      </section>
+      <footer class="dock">${isHost(st)
+        ? '<div class="dock-row"><button class="btn btn-line" data-action="lobby">Mudar os papéis</button><button class="btn btn-go" data-action="start">Jogar de novo</button></div>'
+        : wait('Quem organiza começa a próxima partida.')}</footer>`;
   }
 
   function gameView(st) {
-    const offline = S.room && S.room.status !== 'online';
-    let body = '';
-    switch (st.phase) {
-      case 'lobby': body = lobbyView(st); break;
-      case 'papeis': body = st.myRole ? rolesView(st) : spectatorView(st); break;
-      case 'night': body = nightView(st); break;
-      case 'rena': body = renaView(st); break;
-      case 'day': body = dayView(st); break;
-      case 'end': body = endView(st); break;
-    }
-    return `
-      <header class="topbar">
-        <button class="roomchip" data-action="share" aria-label="Sala ${h(st.code)}. Tocar para enviar convite">Sala <b>${h(st.code)}</b></button>
-        ${offline ? '<span class="conn">Reconectando…</span>' : ''}
-        <span class="top-actions">
-          <button class="leave" data-action="leave">Sair</button>
-        </span>
-      </header>
-      ${S.room && S.room.current.outdated ? '<div class="banner"><span>Este celular está com outra versão do jogo.</span> <button class="link" data-action="reload">Recarregar</button></div>' : ''}
-      ${body}`;
+    return { lobby: lobbyView, papeis: rolesView, night: nightView, rena: renaView, day: dayView, end: endView }[st.phase](st);
   }
 
-  // ---------- render ----------
+  // ---------- redesenho ----------
 
-  function render() {
-    const st = S.state;
-    const active = document.activeElement;
-    const focusKey = active && active.dataset ? active.dataset.draft : null;
-    const sel = focusKey ? [active.selectionStart, active.selectionEnd] : null;
-
-    let key;
-    let html;
-    if (!S.room) {
-      key = 'home';
-      html = homeView();
-    } else if (S.claim) {
-      key = 'claim';
-      html = claimView();
-    } else if (!st) {
-      key = 'loading';
-      html = `<div class="loading"><p>${S.room.found === 'searching' ? 'Procurando a sala' : 'Entrando na sala'}<span class="dots" aria-hidden="true"></span></p><button class="btn btn-line" data-action="cancelSearch">Cancelar</button></div>`;
-    } else {
-      key = `${st.phase}:${st.step}`;
-      if (key !== S.screenKey) {
-        // fase nova: carta do papel volta a ficar virada para baixo e a escolha é zerada
-        S.showRole = false;
-        S.sel = null;
-        S.coal = false;
-        S.redo = false;
-      }
-      html = gameView(st);
+  /** A partida andou: a carta volta a ficar virada para baixo e a escolha é zerada. */
+  function forget(st, moved) {
+    if (moved) Object.assign(S, fresh());
+    // Para a Mamãe Noel, a noite começa quando os Grinches decidem, e recomeça se eles mudam de ideia: o que ela tinha
+    // marcado não vale mais, e um toque que chega bem nessa hora não pode gastar o chocolate nem o carvão.
+    const { victim = null } = st.mine;
+    if (victim !== S.victim) {
+      Object.assign(S, { victim, sel: null, redo: false });
+      rest();
     }
-    const changed = key !== S.screenKey;
-    S.screenKey = key;
-
-    $app.innerHTML = html;
-    document.body.dataset.phase = st ? st.phase : 'home';
-    const stage = $app.querySelector('.stage, .hero');
-    if (changed && stage) {
-      stage.classList.add('enter');
-      window.scrollTo({ top: 0 });
-    }
-
-    $app.querySelectorAll('[data-draft]').forEach((el) => {
-      const k = el.dataset.draft;
-      if (S.drafts[k] != null) el.value = S.drafts[k];
-    });
-    if (focusKey) {
-      const el = $app.querySelector(`[data-draft="${focusKey}"]`);
-      if (el) {
-        el.focus({ preventScroll: true });
-        try { el.setSelectionRange(sel[0], sel[1]); } catch { /* ignore */ }
-      }
-    }
-
-    if (st) {
-      const need = needsMe(st);
-      document.title = need ? '• Sua vez — Noite Feliz' : `Sala ${st.code} — Noite Feliz`;
-      if (need && !S.lastNeed && navigator.vibrate) navigator.vibrate(40);
-      S.lastNeed = need;
-    } else {
-      document.title = 'Noite Feliz';
-    }
+    if (S.sel && !alivePlayers(st).some((p) => p.id === S.sel)) S.sel = null; // saiu da sala
   }
 
-  // ---------- eventos ----------
-
-  document.addEventListener('input', (e) => {
-    const k = e.target.dataset && e.target.dataset.draft;
-    if (!k) return;
-    if (k === 'code') {
-      const v = e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-      if (v !== e.target.value) e.target.value = v;
-    }
-    S.drafts[k] = e.target.value;
-  });
+  // ---------- toques e campos ----------
 
   document.addEventListener('change', (e) => {
     if (e.target.dataset.action === 'reveal') act('setup', { setup: S.state.setup, revealRoles: e.target.checked });
   });
 
-  document.addEventListener('submit', (e) => {
-    e.preventDefault();
-    if (e.target.dataset.form !== 'home') return;
-    const name = (S.drafts.name || '').trim();
-    if (!name) {
-      S.homeError = 'Escreva seu nome para entrar.';
+  const setupWith = (st, change) => act('setup', { setup: { ...(st.setup || st.suggested), ...change } });
+
+  /** Confirma a ação da noite. Se as regras recusarem, a pessoa continua escolhendo. */
+  function decide(type, data) {
+    const { redo } = S;
+    S.redo = false;
+    if (!act(type, data)) S.redo = redo;
+  }
+
+  const actions = {
+    // espera
+    reveal() {}, // caixa de marcar: quem cuida é o `change`
+    grinchCount(el, st) { setupWith(st, { grinch: Math.max(1, (st.setup || st.suggested).grinch + Number(el.dataset.n)) }); },
+    toggleRole(el, st) { setupWith(st, { [el.dataset.id]: !(st.setup || st.suggested)[el.dataset.id] }); },
+    suggested() { act('setup', { setup: null }); },
+    start() { act('start', { noSelfVote: true }); },
+
+    // papel
+    flip() {
+      if (resting() && !S.showRole) return; // a tela acabou de mudar, e o toque era para outra coisa. Esconder pode sempre
+      S.showRole = !S.showRole;
       render();
-      $app.querySelector('[data-draft="name"]').focus();
-      return;
-    }
-    localStorage.setItem('noitefeliz:name', name);
-    try {
-      if (S.homeMode === 'join') {
-        const code = Salas.normalizeCode(S.drafts.code || '');
-        if (code.length !== 4) throw new Error('O código tem 4 letras.');
-        openRoom(code, { name });
-      } else {
-        createRoom(name);
-      }
-      S.homeError = '';
-    } catch (err) {
-      closeRoom();
-      S.homeError = err.message;
-    }
-    render();
-  });
+    },
+    seen() {
+      S.showRole = false;
+      act('seen');
+    },
+    async sleep() {
+      if (await ask('Começar a noite sem esperar todo mundo ver o papel?', 'Começar')) act('sleep');
+    },
 
-  function setupWith(change) {
-    const st = S.state;
-    const s = { ...(st.setup || st.suggested), ...change };
-    act('setup', { setup: s });
-  }
+    // noite
+    sel(el, st) {
+      if (el.dataset.why) return toast(el.dataset.why);
+      if (st.mine.done && !S.redo) return; // já confirmou: antes de trocar, "Mudar minha escolha"
+      S.sel = S.sel === el.dataset.id ? null : el.dataset.id;
+      render();
+    },
+    grinch() { decide('grinch', { target: S.sel }); },
+    noel() { decide('noel', { target: S.sel }); },
+    duende() { decide('duende', { target: S.sel }); },
+    suspect() { decide('suspect', { target: S.sel }); },
+    mamae(el, st) { decide('mamae', S.sel === st.mine.victim ? { save: true, victim: S.sel } : { coal: S.sel }); },
+    redo(el, st) {
+      S.redo = true;
+      S.sel = st.mine.pick;
+      render();
+    },
+    async dawn() {
+      if (await ask('Amanhecer agora? Quem ainda não escolheu fica sem agir esta noite.', 'Amanhecer')) act('dawn');
+    },
+    async coice(el, st) {
+      const target = S.sel;
+      if (await ask(`Dar o coice em ${byId(st, target).name}?`, 'Dar o coice')) act('coice', { target });
+    },
 
-  document.addEventListener('click', async (e) => {
-    const el = e.target.closest('[data-action]');
-    if (!el || el.disabled) return;
-    const a = el.dataset.action;
-    if (a === 'reveal') return; // checkbox: tratado no change
-    const st = S.state;
-    const target = () => S.sel;
-    switch (a) {
-      case 'mode':
-        S.homeMode = el.dataset.mode;
-        S.homeError = '';
-        render();
-        if (S.homeMode === 'join') $app.querySelector('[data-draft="code"]').focus();
-        break;
-      case 'share': {
-        if (window.Mesa && Mesa.convite()) return;
-        const url = inviteUrl(st.code);
-        if (navigator.share) {
-          try { await navigator.share({ title: 'Noite Feliz', text: `Bora jogar? Sala ${st.code}`, url }); return; } catch { /* cancelado */ }
-        }
-        try {
-          await navigator.clipboard.writeText(url);
-          toast('Link do convite copiado.');
-        } catch {
-          toast(url);
-        }
-        break;
-      }
-      case 'leave': {
-        const playing = st && st.myRole && st.amAlive && !['lobby', 'end'].includes(st.phase);
-        if (!(await ask(playing ? 'Sair da sala? Você sai do jogo e seu papel aparece para todos.' : 'Sair desta sala?', 'Sim', { anyPhase: true }))) return;
-        const room = S.room;
-        S.room = null;
-        try { room.leave(); } catch { /* já tinha saído */ }
-        room.close();
-        goHome();
-        break;
-      }
-      case 'cancelSearch':
-        goHome(S.room ? S.room.code : '');
-        break;
-      case 'reload':
-        location.reload();
-        break;
-      case 'resume':
-        openRoom(el.dataset.code);
-        break;
-      case 'claim':
-        try {
-          S.room.claim(S.claim.id);
-          S.claim = null;
-          onRoomChange();
-        } catch (err) {
-          goHome(S.room.code, err.message);
-        }
-        break;
-      case 'claimCancel':
-        goHome(S.room.code, 'Escolha outro nome para entrar.');
-        break;
+    // dia
+    vote(el, st) {
+      const { id } = el.dataset;
+      if (byId(st, st.me).vote === id) act('unvote');
+      else act('vote', { target: id });
+    },
+    async closeVote(el, st) {
+      const { leader } = tally(st);
+      const result = !leader ? 'Está empatado (ou sem votos): ninguém sai hoje.'
+        : leader === NOBODY.id ? 'A vila decidiu não mandar ninguém embora.'
+        : `${byId(st, leader).name} sai do jogo.`;
+      if (!(await ask(`Encerrar a votação? ${result}`, 'Encerrar'))) return;
+      // votar não muda a fase: confere se o resultado anunciado na pergunta ainda é o mesmo
+      if (tally(S.state).leader !== leader) return toast('Os votos mudaram enquanto você decidia. Confira e encerre de novo.');
+      act('closeVote');
+    },
+  };
 
-      // lobby
-      case 'grinchCount':
-        setupWith({ grinch: Math.max(1, (st.setup || st.suggested).grinch + Number(el.dataset.d)) });
-        break;
-      case 'toggleRole': {
-        const r = el.dataset.role;
-        setupWith({ [r]: !(st.setup || st.suggested)[r] });
-        break;
-      }
-      case 'suggested':
-        act('setup', { setup: null });
-        break;
-      case 'start':
-        if (st.phase === 'end' || st.phase === 'lobby') act('start', { noSelfVote: true });
-        break;
-
-      // papel
-      case 'flip':
-        S.showRole = !S.showRole;
-        render();
-        break;
-      case 'seen':
-        S.showRole = false;
-        act('seen');
-        break;
-      case 'sleep':
-        if (await ask('Começar a noite sem esperar todo mundo ver o papel?')) act('sleep');
-        break;
-
-      // noite
-      case 'sel':
-        S.sel = el.dataset.id;
-        render();
-        break;
-      case 'grinch':
-      case 'noel':
-      case 'duende':
-        if (target() && act(a, { target: target() })) S.redo = false;
-        render();
-        break;
-      case 'suspect':
-        if (target() && act('suspect', { target: target() === 'ninguem' ? null : target() })) S.redo = false;
-        render();
-        break;
-      case 'redo':
-        // refazer: as regras aceitam uma nova escolha por cima da antiga (menos o Duende)
-        S.sel = null;
-        S.redo = true;
-        render();
-        break;
-      case 'mamaeSave':
-        if (await ask(`Usar o chocolate quente para salvar ${byId(st, st.mine.victim).name}? Só dá uma vez no jogo.`)) act('mamae', { save: true });
-        break;
-      case 'coal':
-        S.coal = true;
-        S.sel = null;
-        render();
-        break;
-      case 'coalCancel':
-        S.coal = false;
-        render();
-        break;
-      case 'mamaeCoal': {
-        const p = byId(st, target());
-        if (p && await ask(`Dar carvão para ${p.name}? A pessoa sai do jogo ao amanhecer. Só dá uma vez.`)) {
-          S.coal = false;
-          act('mamae', { coal: p.id });
-        }
-        break;
-      }
-      case 'mamaeNone':
-        act('mamae', {});
-        break;
-      case 'dawn':
-        if (await ask('Amanhecer agora? Quem ainda não escolheu fica sem agir esta noite.')) act('dawn');
-        break;
-      case 'coice':
-        if (target() && await ask(`Dar o coice em ${byId(st, target()).name}?`)) act('coice', { target: target() });
-        break;
-
-      // dia
-      case 'vote': {
-        const me = byId(st, st.me);
-        if (me && me.vote === el.dataset.id) act('unvote');
-        else act('vote', { target: el.dataset.id });
-        break;
-      }
-      case 'closeVote': {
-        const leader = el.dataset.leader;
-        const msg = el.dataset.tie === 'true' || !leader
-          ? 'Encerrar a votação? Está empatado (ou sem votos): ninguém sai hoje.'
-          : leader === 'ninguem' ? 'Encerrar a votação? A vila decidiu não mandar ninguém embora.' : `Encerrar a votação? ${byId(st, leader) ? byId(st, leader).name : 'A pessoa mais votada'} sai do jogo.`;
-        if (!(await ask(msg))) break;
-        // votar não muda a fase: confere se o resultado anunciado na pergunta ainda é o mesmo
-        const now = document.querySelector('[data-action=closeVote]');
-        // no empate ninguém sai: trocar voto entre os empatados não muda o resultado
-        const same = now && now.dataset.tie === el.dataset.tie && (el.dataset.tie === 'true' || now.dataset.leader === el.dataset.leader);
-        if (!same) {
-          toast('Os votos mudaram enquanto você decidia. Confira e encerre de novo.');
-          break;
-        }
-        act('closeVote');
-        break;
-      }
-      case 'lobby':
-        act('lobby');
-        break;
-      default:
-        act(a);
-    }
-  });
-
-  // Mantém a tela acesa durante a partida.
-  let wakeLock = null;
-  async function keepAwake() {
-    if (!S.state || wakeLock || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
-    try {
-      wakeLock = await navigator.wakeLock.request('screen');
-      wakeLock.addEventListener('release', () => { wakeLock = null; });
-    } catch { /* sem permissão */ }
-  }
-  document.addEventListener('visibilitychange', keepAwake);
-  document.addEventListener('pointerdown', keepAwake);
-
-  // ---------- início ----------
-
-  const urlCode = Salas.normalizeCode(params.get('sala') || '');
-  if (urlCode && Salas.recentRooms(GAME.id).some((r) => r.code === urlCode && r.playerId)) openRoom(urlCode);
-  // Senão, a turma pode ter vindo de outro jogo da Igoteca: entra direto na sala nova (mesa.js).
-  else if (!window.Mesa || !Mesa.recebe(GAME.id, {
-    cria: (nome, code) => createRoom(nome, code),
-    entra: (nome, code) => openRoom(code, { name: nome }),
-    erro: goHome,
-  })) render();
+  start();
 })();

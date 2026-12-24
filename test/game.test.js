@@ -197,6 +197,7 @@ test('Mamãe Noel: chocolate quente salva uma vez, carvão tira alguém, troca d
   t.act(g2, 'grinch', { target: v2 });
   assert.equal(t.st.night.done[mamae], undefined);
   assert.equal(t.st.mamaeUsed.cocoa, false, 'chocolate só é gasto quando a noite acaba');
+  assert.throws(() => t.act(mamae, 'mamae', { save: true, victim: v }), /mudaram de ideia/, 'ela ainda via a primeira escolha');
   t.act(mamae, 'mamae', { save: true, coal: g1 });
   t.night({ [t.who('noel')[0]]: ['noel', { target: mamae }], [t.who('duende')[0]]: ['duende', { target: mamae }] });
   assert.equal(t.st.alive[v2], true);
@@ -319,6 +320,65 @@ test('quem organiza pode amanhecer uma noite travada e trocar os papéis', () =>
   assert.equal(t.st.phase, 'lobby');
   t.act('ana', 'start');
   assert.equal(t.st.games, 2);
+});
+
+test('quem organiza encerra em qualquer fase da partida: ninguém ganha e todos veem os papéis', () => {
+  const NAMES = ['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui'];
+  const killAtNight = (t, victim) => t.night(Object.fromEntries(t.who('grinch').map((g) => [g, ['grinch', { target: victim }]])));
+  const reach = {
+    papeis: (t) => t.act('ana', 'start', { noSelfVote: true }),
+    night: (t) => t.start(),
+    rena(t) {
+      t.start();
+      killAtNight(t, t.who('rena')[0]);
+    },
+    day(t) {
+      t.start();
+      killAtNight(t, t.who('duende')[0]);
+      for (const id of t.ids) if (t.st.alive[id]) t.act(id, 'vote', { target: 'ninguem' });
+    },
+  };
+  for (const [phase, go] of Object.entries(reach)) {
+    const t = table(NAMES);
+    assert.throws(() => t.act('ana', 'finish'), /Não tem partida/, 'na espera não há o que encerrar');
+    go(t);
+    assert.equal(t.st.phase, phase);
+    const { step } = t.st;
+    assert.throws(() => t.act('bia', 'finish'), /Só quem organiza/);
+    t.act('ana', 'finish');
+    assert.equal(t.st.phase, 'end');
+    assert.equal(t.st.winner, null);
+    assert.deepEqual(t.st.winnerIds, []);
+    assert.ok(t.view('bia').cast.every((p) => p.role), 'os papéis aparecem para todos');
+    assert.throws(() => t.act('ana', 'finish'), /Não tem partida/);
+    assert.throws(() => t.act('bia', 'vote', { target: 'ana', step }), /já passou/);
+
+    t.act('ana', 'start', { noSelfVote: true });
+    assert.equal(t.st.phase, 'papeis', 'dá para jogar de novo');
+    assert.equal(t.st.rena, null);
+  }
+});
+
+test('Mamãe Noel troca a escolha até amanhecer e vê no próprio celular o que marcou', () => {
+  const t = table(['Ana', 'Bia', 'Caio', 'Duda', 'Edu', 'Fabi', 'Gui', 'Hugo']);
+  t.start();
+  const mamae = t.who('mamae')[0];
+  const [g1, g2] = t.who('grinch');
+  const v = t.who('crianca')[0] || t.who('rena')[0];
+  t.act(g1, 'grinch', { target: v });
+  t.act(g2, 'grinch', { target: v });
+  assert.equal(t.view(mamae).mine.pick, null);
+  t.act(mamae, 'mamae', { save: true });
+  assert.equal(t.view(mamae).mine.pick, v);
+  t.act(mamae, 'mamae', { coal: g1 });
+  assert.equal(t.view(mamae).mine.pick, g1);
+  t.act(mamae, 'mamae', {});
+  assert.equal(t.view(mamae).mine.pick, null);
+  assert.equal(t.view(mamae).mine.done, true);
+  t.act('ana', 'dawn');
+  assert.equal(t.st.alive[v], false, 'vale a última escolha: não fazer nada');
+  assert.equal(t.st.alive[g1], true);
+  assert.deepEqual(t.st.mamaeUsed, { cocoa: false, coal: false });
 });
 
 test('papel de quem sai só aparece se a opção estiver ligada; quem sai vira fantasma e vê tudo', () => {

@@ -12,15 +12,17 @@
 
   const MIN_PLAYERS = 4;
   const MAX_PLAYERS = 24;
+  const RULES = 2; // suba quando mudar o resultado de algum evento (celulares com versões diferentes divergiriam)
+  const LIVE = ['papeis', 'night', 'rena', 'day'];
 
-  /** Papéis. `time`: de que lado está. */
+  /** Papéis. `time`: de que lado está. `noite` ocupa duas linhas em todos: o tamanho do texto não pode contar o papel. */
   const ROLES = {
     crianca: {
       nome: 'Criança boazinha',
       time: 'vila',
       emoji: '🧒',
       resumo: 'Você não tem poder especial: descubra quem é o Grinch e vote bem de dia.',
-      noite: 'Enquanto a vila dorme, marque de quem você desconfia. Ninguém fica sabendo que foi você.',
+      noite: 'Marque de quem você desconfia. Ninguém fica sabendo que foi você.',
     },
     noel: {
       nome: 'Papai Noel',
@@ -34,7 +36,7 @@
       time: 'vila',
       emoji: '🧝',
       resumo: 'Toda noite você espia uma pessoa e descobre se ela é Grinch.',
-      noite: 'Escolha quem você vai espiar pela chaminé.',
+      noite: 'Escolha quem você vai espiar pela chaminé, para saber se é Grinch.',
     },
     mamae: {
       nome: 'Mamãe Noel',
@@ -62,7 +64,7 @@
       time: 'grinch',
       emoji: '😈',
       resumo: 'Toda noite os Grinches escolhem juntos alguém para tirar do Natal. Vocês ganham quando forem tantos quanto o resto da vila.',
-      noite: 'Escolham juntos quem sai esta noite. Todos os Grinches precisam marcar a mesma pessoa.',
+      noite: 'Escolham juntos quem sai: todos os Grinches precisam marcar a mesma pessoa.',
     },
   };
   const SPECIALS = ['noel', 'duende', 'mamae', 'rena', 'boneco'];
@@ -266,7 +268,7 @@
   function definition() {
     return {
       id: 'noite-feliz',
-      version: 1,
+      version: RULES,
       maxPlayers: MAX_PLAYERS,
 
       setup() {
@@ -459,6 +461,8 @@
               const save = !!d.save;
               const coal = d.coal || null;
               if (save && (!lock.target || st.mamaeUsed.cocoa)) fail('Não dá para usar o chocolate quente agora.');
+              // os Grinches trocaram de pessoa enquanto ela confirmava: o chocolate não vai para quem ela não viu
+              if (save && d.victim && d.victim !== lock.target) fail('Os Grinches mudaram de ideia. Confira quem é agora.');
               if (coal && (st.mamaeUsed.coal || !validTarget(coal) || coal === pid)) fail('Não dá para dar carvão para essa pessoa.');
               n.mamae = { save, coal, victim: lock.target };
               n.done[pid] = true;
@@ -513,6 +517,12 @@
             return resolveDay(st, ctx);
           }
 
+          case 'finish': {
+            // Encerrar antes: ninguém ganha, nem quem estava na frente.
+            host();
+            if (!LIVE.includes(st.phase)) fail('Não tem partida rolando.');
+            return finish(st, null);
+          }
           case 'lobby': {
             host();
             nextStep(st, 'lobby');
@@ -576,12 +586,11 @@
         mine.waiting = lock.needed && !lock.target;
         mine.victim = lock.target;
         mine.used = { ...st.mamaeUsed };
-        mine.choice = n.mamae;
+        mine.pick = n.mamae && (n.mamae.save ? n.mamae.victim : n.mamae.coal);
       } else {
         mine.pick = n.suspect[pid] || null;
       }
     }
-    const nightProgress = st.phase === 'night' ? players.filter((p) => p.alive && !p.away).map((p) => ({ id: p.id, done: p.done })) : [];
     return {
       me: pid,
       hostId: host ? host.id : null,
@@ -603,7 +612,6 @@
       dayNo: st.dayNo,
       mine,
       peeks: myRole === 'duende' || showAll ? st.peeks[pid] || [] : [],
-      nightProgress,
       news: st.news.map((x) => ({ ...x, role: showAll || st.revealRoles ? x.role : null })),
       lastNight: st.lastNight,
       suspicions: st.suspicions,
@@ -617,7 +625,7 @@
     };
   }
 
-  const api = { definition, viewFor, ROLES, SPECIALS, suggestSetup, rolesFor, GameError, MIN_PLAYERS, MAX_PLAYERS };
+  const api = { definition, viewFor, LIVE, ROLES, SPECIALS, suggestSetup, rolesFor, GameError, MIN_PLAYERS, MAX_PLAYERS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NoiteFelizGame = api;
 })(typeof window !== 'undefined' ? window : globalThis);
