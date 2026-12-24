@@ -32,6 +32,8 @@ têm 1 Grinch e Papai Noel; a partir de 5 entra o Duende, 7 a Rena e o 2º Grinc
 - "Encerrar a partida" fica na aba "Mesa", para quem organiza: ninguém ganha, e todos veem os papéis.
 - `/mesa.js` e `/base.js` são da [Igoteca](https://github.com/igorcruzf/igorcruzf.github.io), os mesmos em
   todos os jogos: a aba "Mesa"; a sala, os toques e a arrumação das telas.
+- O guia (`guia.js`) abre no meio da partida, pelo "Ajuda" ou pela aba "Mesa": papéis, noite e dia, dúvidas. É igual
+  em todos os celulares, e não sabe nada da partida.
 - Toda ação leva o número da fase: um toque atrasado não cai na fase seguinte.
 - Limite honesto: o papel de cada um está no armazenamento de todos os celulares (é como a sala
   funciona sem servidor). Quem abrir as ferramentas do navegador consegue espiar. É um jogo entre

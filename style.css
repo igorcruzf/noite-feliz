@@ -17,6 +17,17 @@
   --texto: 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --borda: 16px;
   color-scheme: dark;
+
+  /* a cara do guia, que abre na folha da Mesa (mesa.js, "regras") */
+  --regras-fundo: var(--ceu);
+  --regras-barra: var(--ceu);
+  --regras-letra: var(--neve);
+  --regras-leve: var(--neve-soft);
+  --regras-linha: rgba(246, 242, 233, .2);
+  --regras-carta: rgba(255, 255, 255, .07);
+  --regras-selo: rgba(255, 255, 255, .1);
+  --regras-titulo: var(--ouro);
+  --regras-fonte: var(--titulo);
 }
 
 * { box-sizing: border-box; }

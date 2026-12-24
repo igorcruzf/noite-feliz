@@ -23,6 +23,7 @@
     end: { ask: 'Encerrar a partida agora? Ninguém ganha, e todo mundo vê os papéis.' },
     leave: (st) => (st.amAlive && G.LIVE.includes(st.phase) ? `Você sai do jogo${st.revealRoles ? ', e seu papel aparece para todo mundo' : ''}. Se voltar, só assiste.` : ''),
     home: homeView,
+    guide: () => NoiteFelizGuia.guide(G),
     screen: gameView,
     before: forget,
     needsMe,
