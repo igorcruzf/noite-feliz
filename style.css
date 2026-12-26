@@ -110,7 +110,7 @@ button:disabled { cursor: not-allowed; }
   position: relative;
 }
 /* o avatar da pessoa, embaixo do nome e do botão de entrar */
-.avatar-box { margin-top: 16px; padding: 12px 16px; }
+.avatar-box { margin-top: 16px; padding: 12px 16px; border: 0; }
 .avatar-face { border-radius: 50%; overflow: hidden; background: #F5B93D; }
 .avatar-text b { font-size: 17px; line-height: 1.25; }
 .avatar-go { font-weight: 700; font-size: 15px; }
