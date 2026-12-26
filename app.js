@@ -14,10 +14,11 @@
     victim: null, // quem a Mamãe Noel viu ser atacado
   });
 
-  const { S, h, plural, list, initial, ask, toast, act, rest, resting, render, isHost, trocaBtn, resumeBox, homeForm, start } = Base.game({
+  const { S, h, plural, list, ask, toast, act, rest, resting, render, isHost, trocaBtn, resumeBox, homeForm, avatarBox, faceOf, start } = Base.game({
     game: G.definition(),
     title: 'Noite Feliz',
     live: G.LIVE,
+    avatar: true,
     view: (cur, online) => G.viewFor(cur.state, cur.me, cur.roster, online),
     own: fresh,
     end: { ask: 'Encerrar a partida agora? Ninguém ganha, e todo mundo vê os papéis.' },
@@ -70,7 +71,8 @@
 
   const NOBODY = { id: 'ninguem', name: 'Ninguém hoje' }; // na votação, entra na grade como se fosse uma pessoa
 
-  const dot = (p, cls = '', face = initial(p.name)) => `<span class="dot ${cls}" style="--c:${colorOf(p.id)}">${face}</span>`;
+  /** A bolinha de uma pessoa. `mark`: o desenho do papel, no canto, para quem pode ver. */
+  const dot = (p, cls = '', mark = '') => `<span class="dot ${cls}" style="--c:${colorOf(p.id)}">${faceOf(p)}${mark ? `<i class="mark">${mark}</i>` : ''}</span>`;
   const roleTag = (r) => (r ? `<span class="tag tag-${ROLES[r].time}">${ROLES[r].emoji} ${ROLES[r].nome}</span>` : '');
   const wait = (text) => `<p class="wait">${text}</p>`;
   const news = (lines) => `<ul class="news">${lines.map((x) => `<li>${x}</li>`).join('')}</ul>`;
@@ -127,13 +129,13 @@
   const withCard = (st, above, below) => (S.showRole ? roleCard(st) : above + roleCard(st, 'strip') + below);
 
   /** Uma pessoa na grade. Com `action` é um botão; se não dá para escolher, `why` diz o motivo a quem tocar. */
-  function tile(p, { action = '', on = false, why = '', face, small = [], count = 0, off = false, cls = '' } = {}) {
+  function tile(p, { action = '', on = false, why = '', mark, small = [], count = 0, off = false, cls = '' } = {}) {
     const tag = action ? 'button' : 'div';
     const attrs = action ? `data-action="${action}" data-id="${h(p.id)}" aria-pressed="${on}" ${why ? `data-why="${why}"` : ''} ${off ? 'disabled' : ''}` : '';
     const line = small.filter(Boolean).join(' ');
     return `
       <${tag} class="target ${cls}" ${attrs}>
-        ${p === NOBODY ? '' : dot(p, '', face)}<span class="t-name">${h(p.name)}${line ? `<small>${line}</small>` : ''}</span>${count ? `<b class="count">${count}</b>` : ''}
+        ${p === NOBODY ? '' : dot(p, '', mark)}<span class="t-name">${h(p.name)}${line ? `<small>${line}</small>` : ''}</span>${count ? `<b class="count">${count}</b>` : ''}
       </${tag}>`;
   }
 
@@ -150,7 +152,7 @@
     const people = st.players.filter((p) => p.playing).sort((a, b) => b.alive - a.alive);
     return grid(people.map((p) => {
       const { emoji, nome } = ROLES[p.role] || {};
-      return tile(p, { face: emoji, cls: p.alive ? '' : 'out', small: [nome, p.alive ? p.away && '(ausente)' : '(fora do jogo)'] });
+      return tile(p, { mark: emoji, cls: p.alive ? '' : 'out', small: [nome, p.alive ? p.away && '(ausente)' : '(fora do jogo)'] });
     }));
   }
 
@@ -165,6 +167,7 @@
       </header>
       ${resumeBox()}
       ${homeForm()}
+      ${avatarBox()}
       <details class="howto">
         <summary>Como se joga</summary>
         <ol class="steps">

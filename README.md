@@ -30,7 +30,7 @@ têm 1 Grinch e Papai Noel; a partir de 5 entra o Duende, 7 a Rena e o 2º Grinc
 - De noite **todo mundo** mexe no celular ao mesmo tempo, e a tela tem o mesmo desenho em todo papel (as
   mesmas pessoas na mesma ordem, a carta fechada, um botão só): ninguém descobre papel olhando de longe.
 - "Encerrar a partida" fica na aba "Mesa", para quem organiza: ninguém ganha, e todos veem os papéis.
-- `/mesa.js` e `/base.js` são da [Igoteca](https://github.com/igorcruzf/igorcruzf.github.io), os mesmos em
+- `/mesa.js`, `/avatar.js` e `/base.js` são da [Igoteca](https://github.com/igorcruzf/igorcruzf.github.io), os mesmos em
   todos os jogos: a aba "Mesa"; a sala, os toques e a arrumação das telas.
 - O guia (`guia.js`) abre no meio da partida, pelo "Ajuda" ou pela aba "Mesa": papéis, noite e dia, dúvidas. É igual
   em todos os celulares, e não sabe nada da partida.
@@ -46,7 +46,7 @@ npm start        # http://localhost:3000
 npm test         # regras
 ```
 
-`/mesa.js` e `/base.js` vêm da pasta `igorcruzf.github.io`, se ela estiver ao lado desta, ou do site.
+`/mesa.js`, `/avatar.js` e `/base.js` vêm da pasta `igorcruzf.github.io`, se ela estiver ao lado desta, ou do site.
 
 Ponta a ponta (retransmissor local), no repositório do backend: `node lib/e2e/noite-feliz.e2e.mjs
 ../noite-feliz`, com 6 navegadores, e `node lib/e2e/noite-feliz-9.e2e.mjs ../noite-feliz`, com 9, que também
